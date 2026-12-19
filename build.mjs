@@ -25,6 +25,8 @@ const manifest =
     ],
   }).replace(/#/g, "%23").replace(/"/g, "%22").replace(/ /g, "%20").replace(/,/g, "%2C").replace(/;/g, "%3B");
 
+const BUILD = (() => { const d = new Date(), p = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; })();
+
 const page = (appJs) => `<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
@@ -32,6 +34,7 @@ const page = (appJs) => `<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>MyStage — Assistente de Performance</title>
 <meta name="theme-color" content="#14110D">
+<meta name="mystage-build" content="${BUILD}">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -71,7 +74,7 @@ const inlinePlugin = {
 const options = {
   entryPoints: ["src/main.jsx"],
   bundle: true, minify: true, format: "iife",
-  define: { "process.env.NODE_ENV": '"production"', "__BUILD__": JSON.stringify((() => { const d = new Date(), p = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; })()) },
+  define: { "process.env.NODE_ENV": '"production"', "__BUILD__": JSON.stringify(BUILD) },
   outfile: "dist/app.js", write: false,
   loader: { ".jsx": "jsx" },
   plugins: [inlinePlugin],

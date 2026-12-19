@@ -58,6 +58,23 @@ export default function Palco() {
   useEffect(() => { try { localStorage.setItem("palco:scrollMode", scrollMode); } catch (e) {} }, [scrollMode]);
   // ---- telas com abas (MyStage) + estatísticas de uso (só neste aparelho)
   const [tab, setTab] = useState("home");
+  // aviso de versão nova: o app aberto em segundo plano guarda o código antigo até recarregar
+  const [newVersion, setNewVersion] = useState(false);
+  useEffect(() => {
+    let stop = false;
+    const check = async () => {
+      if (stop || document.visibilityState !== "visible" || navigator.onLine === false) return;
+      try {
+        const r = await fetch(location.pathname + "?chk=" + Date.now(), { cache: "no-store" });
+        const m = /<meta name="mystage-build" content="([^"]+)"/.exec(await r.text());
+        if (m && m[1] !== __BUILD__) setNewVersion(true);
+      } catch (e) {}
+    };
+    check();
+    const t = setInterval(check, 10 * 60 * 1000);
+    document.addEventListener("visibilitychange", check);
+    return () => { stop = true; clearInterval(t); document.removeEventListener("visibilitychange", check); };
+  }, []);
   const tabScrollRef = useRef(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const [albumMenu, setAlbumMenu] = useState(null);
@@ -1680,6 +1697,7 @@ export default function Palco() {
         {overlays}
         <input ref={fileInputRef} type="file" accept="application/json,.json" onChange={importLibraryFile} style={{ display: "none" }} />
         <div ref={tabScrollRef} className="palco-scroll" style={S.tabsWrap}>
+          {newVersion && <button className="ms-lift" style={{ ...S.primary2, height: 48, fontSize: 14, flexShrink: 0 }} onClick={forceUpdate}><RotateCw size={17} /> Nova versão disponível — toque para atualizar</button>}
           {tab === "home" ? homeTab : tab === "lib" ? libTab : tab === "stage" ? stageTab : toolsTab}
         </div>
         <nav style={S.tabBar} aria-label="Navegação principal">
