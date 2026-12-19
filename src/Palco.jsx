@@ -1713,7 +1713,7 @@ export default function Palco() {
 
         {profileOpen && (
           <div style={S.tunerOverlay} onClick={() => setProfileOpen(false)}>
-            <div style={{ ...S.pickerCard, display: "flex", flexDirection: "column", gap: 10 }} onClick={(e) => e.stopPropagation()}>
+            <div className="palco-scroll" style={{ ...S.pickerCard, display: "flex", flexDirection: "column", gap: 10, maxHeight: "calc(100dvh - 40px)", overflowY: "auto", overscrollBehavior: "contain" }} onClick={(e) => e.stopPropagation()}>
               <div style={S.tunerHead}><div style={{ display: "flex", alignItems: "center", gap: 9 }}><User size={17} color={C.amber} strokeWidth={2.2} /><span style={S.tunerTitle}>Perfil</span></div><button className="palco-btn palco-icon" style={S.popClose} onClick={() => setProfileOpen(false)} aria-label="Fechar"><X size={17} strokeWidth={2.2} /></button></div>
               <label style={{ ...S.fieldLabel, marginTop: 0 }}>Seu nome</label>
               <input className="palco-input" style={S.input} value={userName} onChange={(e) => setUserName(e.target.value)} placeholder="Como quer ser chamado" />
@@ -1768,7 +1768,7 @@ export default function Palco() {
         )}
         {menuAlbum && (
           <div style={S.tunerOverlay} onClick={() => setAlbumMenu(null)}>
-            <div style={{ ...S.pickerCard, display: "flex", flexDirection: "column", gap: 10 }} onClick={(e) => e.stopPropagation()}>
+            <div className="palco-scroll" style={{ ...S.pickerCard, display: "flex", flexDirection: "column", gap: 10, maxHeight: "calc(100dvh - 40px)", overflowY: "auto" }} onClick={(e) => e.stopPropagation()}>
               <div style={S.tunerHead}><span style={S.tunerTitle}>{menuAlbum.name}</span><button className="palco-btn palco-icon" style={S.popClose} onClick={() => setAlbumMenu(null)} aria-label="Fechar"><X size={17} strokeWidth={2.2} /></button></div>
               {menuAlbum.shared && <p style={{ ...S.sub, margin: 0, fontSize: 13 }}>Álbum do acervo da banda. Mudanças aqui são trocadas pela versão do dono na próxima atualização.</p>}
               <button className="ms-lift" style={S.sheetRow} onClick={() => { setAlbumMenu(null); setCoverUrl(typeof menuAlbum.cover === "string" && !menuAlbum.cover.startsWith("data:") ? menuAlbum.cover : ""); setCoverFor(menuAlbum.id); }}><ImageIcon size={18} color={C.amber} /> Trocar capa</button>

@@ -201,7 +201,7 @@ export const S = {
   popVarLabel: { fontFamily: FONT_MONO, fontSize: 10.5, fontWeight: 600, color: C.textDim, minWidth: 30, textAlign: "center" },
   popNone: { fontSize: 11.5, color: C.textDim, padding: "8px 4px", textAlign: "center" },
   popClearAll: { position: "fixed", right: "calc(env(safe-area-inset-right) + 12px)", bottom: "calc(env(safe-area-inset-bottom) + 104px)", zIndex: 52, display: "inline-flex", alignItems: "center", gap: 7, background: C.amber, color: "#1a140a", border: `1px solid ${C.amber}`, borderRadius: 99, padding: "9px 15px", fontFamily: FONT_UI, fontWeight: 700, fontSize: 13, cursor: "pointer", boxShadow: "0 6px 20px rgba(0,0,0,.5)" },
-  tunerOverlay: { position: "fixed", inset: 0, background: "rgba(8,6,4,.72)", backdropFilter: "blur(3px)", display: "flex", alignItems: "center", justifyContent: "center", padding: 20, zIndex: 60 },
+  tunerOverlay: { position: "fixed", inset: 0, overflow: "hidden", background: "rgba(8,6,4,.72)", backdropFilter: "blur(3px)", display: "flex", alignItems: "center", justifyContent: "center", padding: 20, zIndex: 60 },
   tunerCard: { width: "100%", maxWidth: 380, background: C.surface, border: `1px solid ${C.border}`, borderRadius: 20, padding: 20, boxShadow: "0 24px 70px rgba(0,0,0,.6)" },
   tunerHead: { display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 },
   tunerTitle: { fontFamily: FONT_DISPLAY, fontWeight: 600, fontSize: 18, color: C.text },
