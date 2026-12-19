@@ -6,3 +6,4 @@ tools/*.txt
 tools/*.json
 # acervo pessoal de cifras: nunca versionar
 src/defaultLibrary.json
+tutorial/
