@@ -1,11 +1,12 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
-import { Play, Pause, ArrowLeft, ChevronLeft, Music2, ListMusic, Plus, Minus, RotateCcw, FileText, Disc3, FolderPlus, Trash2, Maximize2, Check, Download, Upload, Star, Search, Mic, X, Volume2, VolumeX, Youtube, Clock, AlertTriangle, Pencil, ChevronUp, ChevronDown, Square, BarChart3, Radio, Circle, Video, MoreHorizontal, Music, Timer, Link as LinkIcon, Image as ImageIcon, RotateCw, GripVertical, Eye, EyeOff } from "lucide-react";
+import { Play, Pause, ArrowLeft, ChevronLeft, Music2, ListMusic, Plus, Minus, RotateCcw, FileText, Disc3, FolderPlus, Trash2, Check, Download, Upload, Star, Search, Mic, X, Volume2, VolumeX, Youtube, Clock, AlertTriangle, Pencil, ChevronUp, ChevronDown, Square, BarChart3, Radio, Circle, Video, MoreHorizontal, Music, Timer, Link as LinkIcon, Image as ImageIcon, RotateCw, GripVertical, Eye, EyeOff } from "lucide-react";
 import { ChordDiagram, ChordPopover } from "./components/ChordDiagram.jsx";
 import { Metronome } from "./components/Metronome.jsx";
 import { Tuner } from "./components/Tuner.jsx";
 import { Wordmark } from "./components/Wordmark.jsx";
 import { renderChordLine, renderKaraokeLyric } from "./components/render.jsx";
-import { DEFAULT_SPEED, MONO_RATIO, SPEEDS, snapSpeed } from "./lib/config.js";
+import { DEFAULT_SPEED, SPEEDS, snapSpeed } from "./lib/config.js";
+import { MIN_FIT, MIN_FONT, MIN_SCALE, MAX_SCALE, colsFor, fitFontSize, finalFontSize, widestLine, wrapLines } from "./lib/layout.js";
 import { fmtBytes, fmtDateBR, fmtDur, fmtMMSS, loadYTApi, songDurSec, ytId } from "./lib/format.js";
 import { SHARP, chordDiagram, chordVariations, normalizeTimes, stripTimes } from "./lib/music.js";
 import { classifyLine, cleanCifraClub, cleanCifraClubText, cleanUGSong, extractPdfText, filterPerformance, isCifraClub, isTabOrStrum, parseSimple, parseSongs, ugTitle } from "./lib/parser.js";
@@ -42,8 +43,9 @@ export default function Palco() {
 
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(DEFAULT_SPEED);
-  const [fontSize, setFontSize] = useState(18);
-  const [autoFit, setAutoFit] = useState(true);
+  // ajuste fino do tamanho da letra, em cima do tamanho automático (1 = 100%); vale para todo o app
+  const [fontScale, setFontScale] = useState(() => { try { const v = Number(localStorage.getItem("palco:fontScale")); return v >= MIN_SCALE && v <= MAX_SCALE ? v : 1; } catch (e) { return 1; } });
+  useEffect(() => { try { localStorage.setItem("palco:fontScale", String(fontScale)); } catch (e) {} }, [fontScale]);
   const [hideTabs, setHideTabs] = useState(false);                 // ocultar solos/tablaturas (só letra + acordes)
   const [simplify, setSimplify] = useState(false);                 // simplificar acordes (tríades básicas)
   const [chordRoot, setChordRoot] = useState("C");                 // biblioteca de acordes: tônica
@@ -301,27 +303,25 @@ export default function Palco() {
     return { wordsByLine, anchors, flat };
   }, [selectedSong]);
 
-  const maxChars = useMemo(() => {
-    if (!selectedSong) return 0;
-    return selectedSong.body.split("\n").reduce((m, l) => Math.max(m, stripTimes(normalizeTimes(l)).length), 1);
-  }, [selectedSong]);
-  const fitSize = useMemo(() => {
-    if (!containerW || !maxChars) return fontSize;
-    const fs = Math.floor((containerW - 64) / (maxChars * MONO_RATIO));
-    return Math.max(11, Math.min(32, fs));
-  }, [containerW, maxChars, fontSize]);
-  const effFs = autoFit ? fitSize : fontSize;
+  // tamanho da letra: a linha mais larga cabe na tela; abaixo do mínimo legível o app
+  // quebra as linhas (mantendo cada acorde sobre a sílaba) em vez de encolher mais.
+  const shownLines = useMemo(() => (hideTabs ? filterPerformance(renderedLines) : renderedLines), [renderedLines, hideTabs]);
+  const wrapOn = mode === "free";                 // karaokê e jogo precisam das linhas originais
+  const innerW = Math.max(0, Math.min(containerW || 0, 900) - 52);   // largura útil (padding da cifra = 26 + 26)
+  const fitFs = useMemo(() => fitFontSize(innerW, widestLine(shownLines), wrapOn ? MIN_FIT : MIN_FONT), [innerW, shownLines, wrapOn]);
+  const effFs = finalFontSize(fitFs, fontScale);
+  const cols = colsFor(innerW, effFs);
+  const displayLines = useMemo(() => (wrapOn && innerW ? wrapLines(shownLines, cols) : shownLines), [wrapOn, innerW, shownLines, cols]);
   // pinça (2 dedos) na cifra -> muda o tamanho da fonte
   const pinchDist = (m) => { const p = [...m.values()]; return Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y); };
-  const onCifraDown = (e) => { cifraPtrs.current.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (cifraPtrs.current.size === 2) cifraPinch.current = { d0: pinchDist(cifraPtrs.current), f0: effFs }; };
+  const onCifraDown = (e) => { cifraPtrs.current.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (cifraPtrs.current.size === 2) cifraPinch.current = { d0: pinchDist(cifraPtrs.current), s0: fontScale }; };
   const onCifraMove = (e) => {
     if (!cifraPtrs.current.has(e.pointerId)) return;
     cifraPtrs.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (cifraPtrs.current.size >= 2 && cifraPinch.current) {
       e.preventDefault();
-      const nf = Math.max(11, Math.min(40, Math.round(cifraPinch.current.f0 * (pinchDist(cifraPtrs.current) / (cifraPinch.current.d0 || 1)))));
-      if (autoFit) setAutoFit(false);
-      setFontSize(nf);
+      const ns = cifraPinch.current.s0 * (pinchDist(cifraPtrs.current) / (cifraPinch.current.d0 || 1));
+      setFontScale(Math.round(Math.max(MIN_SCALE, Math.min(MAX_SCALE, ns)) * 20) / 20);
     }
   };
   const onCifraUp = (e) => { cifraPtrs.current.delete(e.pointerId); if (cifraPtrs.current.size < 2) cifraPinch.current = null; };
@@ -1523,8 +1523,11 @@ export default function Palco() {
                   <button className="palco-btn palco-icon" style={S.headStar} onClick={() => setRename({ kind: "song", albumId: selectedSong.albumId, idx: selectedSong.idx, value: selectedSong.title })} title="Renomear música"><Pencil size={16} strokeWidth={2.1} /></button>
                   <button className="palco-btn palco-star" style={{ ...S.headStar, color: isFav ? C.amber : C.textDim }} onClick={() => toggleFav(selectedSong.albumId, selectedSong.idx)} title={isFav ? "Remover dos favoritos" : "Favoritar"}><Star size={18} fill={isFav ? C.amber : "none"} strokeWidth={2} /></button>
                   <div style={S.headControls}>
-                    <button className="palco-btn" style={{ ...S.autoBtn, background: autoFit ? C.amber : C.surface, color: autoFit ? "#1a140a" : C.textDim, borderColor: autoFit ? C.amber : C.borderSoft }} onClick={() => setAutoFit((v) => !v)} title={autoFit ? "Ajuste automático de fonte (ativo)" : "Ajustar fonte à largura"}><Maximize2 size={15} strokeWidth={2.4} /></button>
-                    {!autoFit && (<div style={S.fontControls}><button className="palco-btn palco-icon" style={S.fontBtn} onClick={() => setFontSize((f) => Math.max(11, f - 1))}><Minus size={14} strokeWidth={2.4} /></button><span style={S.fontVal}>{fontSize}</span><button className="palco-btn palco-icon" style={S.fontBtn} onClick={() => setFontSize((f) => Math.min(40, f + 1))}><Plus size={14} strokeWidth={2.4} /></button></div>)}
+                    <div style={S.fontControls} title="Tamanho da letra (o app já ajusta sozinho à tela)">
+                      <button className="palco-btn palco-icon" style={S.fontBtn} onClick={() => setFontScale((v) => Math.max(MIN_SCALE, Math.round((v - 0.1) * 20) / 20))} aria-label="Diminuir letra"><Minus size={14} strokeWidth={2.4} /></button>
+                      <button className="palco-btn" style={S.fontVal} onClick={() => setFontScale(1)} title="Voltar ao tamanho automático">{Math.round(fontScale * 100)}%</button>
+                      <button className="palco-btn palco-icon" style={S.fontBtn} onClick={() => setFontScale((v) => Math.min(MAX_SCALE, Math.round((v + 0.1) * 20) / 20))} aria-label="Aumentar letra"><Plus size={14} strokeWidth={2.4} /></button>
+                    </div>
                   </div>
                 </header>
 
@@ -1582,13 +1585,12 @@ export default function Palco() {
                         let activeKey = null;
                         if (kON) { for (const w of karSync.flat) { if (w.t <= kar.time) activeKey = w.li + ":" + w.wi; else break; } }
                         const setRef = (li) => (el) => { lineEls.current[li] = el; };
-                        const baseLines = hideTabs ? filterPerformance(renderedLines) : renderedLines;
-                        return baseLines.map((ln) => {
+                        return displayLines.map((ln) => {
                           if (ln.kind === "blank") return <div key={ln.key} ref={kON ? setRef(ln.key) : undefined} style={{ height: effFs * 0.7 }} />;
                           if (ln.kind === "section") return <div key={ln.key} ref={kON ? setRef(ln.key) : undefined} style={{ color: C.teal, fontWeight: 600, whiteSpace: "pre" }}>{ln.text}</div>;
-                          if (ln.kind === "chord") return <div key={ln.key} ref={kON ? setRef(ln.key) : undefined} style={{ color: C.amber, fontWeight: 700, letterSpacing: "0.04em", whiteSpace: "pre" }}>{renderChordLine(ln.text, displayShift, onChordTap, simplify)}</div>;
+                          if (ln.kind === "chord") return <div key={ln.key} ref={kON ? setRef(ln.key) : undefined} style={{ color: C.amber, fontWeight: 700, whiteSpace: "pre", ...(ln.tab ? S.tabLine : null) }}>{renderChordLine(ln.text, displayShift, onChordTap, simplify)}</div>;
                           if (kON && karSync.wordsByLine[ln.key]) return <div key={ln.key} ref={setRef(ln.key)} style={{ whiteSpace: "pre" }}>{renderKaraokeLyric(ln.text, karSync.wordsByLine[ln.key], kar.time, ln.key, activeKey)}</div>;
-                          return <div key={ln.key} ref={kON ? setRef(ln.key) : undefined} style={{ color: C.text, whiteSpace: "pre" }}>{ln.text || " "}</div>;
+                          return <div key={ln.key} ref={kON ? setRef(ln.key) : undefined} style={{ color: C.text, whiteSpace: "pre", ...(ln.tab ? S.tabLine : null) }}>{ln.text || " "}</div>;
                         });
                       })()}
                       <div style={{ height: 160 }} />
