@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
-import { Play, Pause, ArrowLeft, ChevronLeft, Music2, ListMusic, Plus, Minus, RotateCcw, FileText, Disc3, FolderPlus, Trash2, Check, Download, Upload, Star, Search, Mic, X, Volume2, VolumeX, Youtube, Clock, AlertTriangle, Pencil, ChevronUp, ChevronDown, Square, BarChart3, Radio, Circle, Video, MoreHorizontal, Music, Timer, Link as LinkIcon, Image as ImageIcon, RotateCw, GripVertical, Eye, EyeOff } from "lucide-react";
+import { Play, Pause, ArrowLeft, ChevronLeft, Music2, ListMusic, Plus, Minus, RotateCcw, FileText, Disc3, FolderPlus, Trash2, Check, Download, Upload, Star, Search, Mic, X, Volume2, VolumeX, Youtube, Clock, AlertTriangle, Pencil, ChevronUp, ChevronDown, Square, BarChart3, Radio, Circle, Video, MoreHorizontal, Music, Timer, Link as LinkIcon, Image as ImageIcon, RotateCw, GripVertical, Eye, EyeOff, Share2 } from "lucide-react";
 import { ChordDiagram, ChordPopover } from "./components/ChordDiagram.jsx";
 import { Metronome } from "./components/Metronome.jsx";
 import { Tuner } from "./components/Tuner.jsx";
@@ -8,7 +8,7 @@ import { renderChordLine, renderKaraokeLyric } from "./components/render.jsx";
 import { DEFAULT_SPEED, SPEEDS, snapSpeed } from "./lib/config.js";
 import { buildChordSequence } from "./lib/chords.js";
 import { startFollower } from "./lib/follow.js";
-import { micSupported } from "./lib/mic.js";
+import { micSupported, acquireMic, releaseMic } from "./lib/mic.js";
 import { keepScreenAwake, pedalAction, isTyping } from "./lib/device.js";
 import { MIN_FIT, MIN_FONT, MIN_SCALE, MAX_SCALE, colsFor, fitFontSize, finalFontSize, widestLine, wrapLines } from "./lib/layout.js";
 import { fmtBytes, fmtDateBR, fmtDur, fmtMMSS, loadYTApi, songDurSec, ytId } from "./lib/format.js";
@@ -489,6 +489,15 @@ export default function Palco() {
     if (mediaUrl && mediaUrl.id === m.id) { setMediaUrl(null); return; } // toggle
     try { setMediaUrl({ id: m.id, url: URL.createObjectURL(m.blob) }); } catch (e) {}
   };
+  const canShare = typeof navigator !== "undefined" && !!navigator.share && !!navigator.canShare;
+  const shareMedia = async (m) => {
+    try {
+      const stamp = new Date(m.ts).toISOString().slice(0, 16).replace("T", "_").replace(":", "h");
+      const file = new File([m.blob], `${m.name}-${stamp}.${m.ext}`, { type: (m.mime || "").split(";")[0] });
+      if (navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: m.name });
+      else downloadMedia(m);
+    } catch (e) { /* cancelado pelo usuário */ }
+  };
   const downloadMedia = (m) => {
     try {
       const url = URL.createObjectURL(m.blob);
@@ -510,6 +519,7 @@ export default function Palco() {
         <span style={S.mediaMeta}><span style={S.mediaName}>{m.name}</span><span style={S.mediaSub}>{new Date(m.ts).toLocaleDateString("pt-BR")} {new Date(m.ts).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })} · {fmtMMSS(m.durSec)} · {fmtBytes(m.size)}</span></span>
         <div style={S.mediaActions}>
           <button className="palco-btn palco-icon" style={S.mediaBtn} onClick={() => playMedia(m)} title="Reproduzir">{mediaUrl && mediaUrl.id === m.id ? <Square size={14} strokeWidth={2.3} /> : <Play size={15} strokeWidth={2.2} fill="currentColor" />}</button>
+          {canShare && <button className="palco-btn palco-icon" style={S.mediaBtn} onClick={() => shareMedia(m)} title="Compartilhar (WhatsApp…)"><Share2 size={15} strokeWidth={2.1} /></button>}
           <button className="palco-btn palco-icon" style={S.mediaBtn} onClick={() => downloadMedia(m)} title="Baixar"><Download size={15} strokeWidth={2.1} /></button>
           {pendingMediaDel === m.id ? (
             <>
@@ -894,21 +904,28 @@ export default function Palco() {
     setRecError("");
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") { setRecError("Gravação não suportada neste navegador."); return; }
     const wantVideo = kind === "video";
-    const cleanAudio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false }; // sem filtros → som real do instrumento
     try {
-      const stream = await navigator.mediaDevices.getUserMedia(wantVideo
-        ? { video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } }, audio: cleanAudio }
-        : { audio: cleanAudio });
+      // áudio vem do microfone compartilhado (o mesmo da rolagem inteligente e do afinador)
+      const mic = await acquireMic();
+      let cam = null, stream = mic;
+      if (wantVideo) {
+        try {
+          cam = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } } });
+        } catch (err) { releaseMic(); throw err; }
+        stream = new MediaStream([...mic.getAudioTracks(), ...cam.getVideoTracks()]);
+      }
       const cands = wantVideo
         ? ["video/mp4;codecs=h264,aac", "video/mp4", "video/webm;codecs=h264,opus", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"]
         : ["audio/mp4;codecs=mp4a.40.2", "audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg"];
       let mime = "";
       for (const m of cands) { if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) { mime = m; break; } }
-      const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      const opts = mime ? { mimeType: mime } : {};
+      if (wantVideo) opts.videoBitsPerSecond = 2500000; // leve o bastante para o WhatsApp
+      const recorder = new MediaRecorder(stream, opts);
       const chunks = [];
       recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
       recorder.start(1000);
-      recRef.current = { stream, recorder, chunks, mime: recorder.mimeType || mime || (wantVideo ? "video/webm" : "audio/webm"), kind, startMs: Date.now() };
+      recRef.current = { stream, cam, recorder, chunks, mime: recorder.mimeType || mime || (wantVideo ? "video/webm" : "audio/webm"), kind, startMs: Date.now() };
       recPausedRef.current = false; setRecPaused(false);
       setRecKind(kind); setRecSec(0); setRecOn(true);
     } catch (e) { setRecError(wantVideo ? "Câmera/microfone bloqueados — precisa de https e permissão." : "Microfone bloqueado — segue sem gravar (precisa de https/permissão)."); }
@@ -917,7 +934,7 @@ export default function Palco() {
     const r = recRef.current; recRef.current = null; setRecOn(false); setRecKind(null); recPausedRef.current = false; setRecPaused(false);
     if (r && recPreviewRef.current) { try { recPreviewRef.current.srcObject = null; } catch (e) {} }
     if (!r) return;
-    const stopStream = () => { try { r.stream.getTracks().forEach((t) => t.stop()); } catch (e) {} };
+    const stopStream = () => { try { if (r.cam) r.cam.getTracks().forEach((t) => t.stop()); } catch (e) {} releaseMic(); };
     if (r.recorder && r.recorder.state !== "inactive") {
       r.recorder.onstop = () => {
         try {

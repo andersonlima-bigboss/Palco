@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
 import { Mic, X, Guitar, Square } from "lucide-react";
+import { acquireMic, releaseMic } from "../lib/mic.js";
 import { SHARP } from "../lib/music.js";
 import { autoCorrelate, freqToNote } from "../lib/pitch.js";
 import { C, S } from "../lib/theme.js";
@@ -50,7 +51,7 @@ export function Tuner({ onClose, inline }) {
 
   const stop = () => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
-    if (streamRef.current) streamRef.current.getTracks().forEach((t) => t.stop());
+    if (streamRef.current) { streamRef.current = null; releaseMic(); } // microfone compartilhado: só fecha quando o último usuário libera
     if (ctxRef.current && ctxRef.current.state !== "closed") ctxRef.current.close();
   };
   const stopListening = () => { stop(); rafRef.current = null; streamRef.current = null; ctxRef.current = null; setNote(null); setState("idle"); };
@@ -59,7 +60,7 @@ export function Tuner({ onClose, inline }) {
   const start = async () => {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { setState("unsupported"); return; }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+      const stream = await acquireMic();
       try { localStorage.setItem("mystage_mic_ok", "1"); } catch (e) {} // lembra que já autorizou
       streamRef.current = stream;
       const ctx = new (window.AudioContext || window.webkitAudioContext)();
