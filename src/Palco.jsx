@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
-import { Play, Pause, ArrowLeft, ChevronLeft, Music2, ListMusic, Plus, Minus, RotateCcw, FileText, Disc3, FolderPlus, Trash2, Check, Download, Upload, Star, Search, Mic, X, Volume2, VolumeX, Youtube, Clock, AlertTriangle, Pencil, ChevronUp, ChevronDown, Square, BarChart3, Radio, Circle, Video, MoreHorizontal, Music, Timer, Link as LinkIcon, Image as ImageIcon, RotateCw, GripVertical, Eye, EyeOff, Share2 } from "lucide-react";
+import { Play, Pause, ArrowLeft, ChevronLeft, Music2, ListMusic, Plus, Minus, RotateCcw, FileText, Disc3, FolderPlus, Trash2, Check, Download, Upload, Star, Search, Mic, X, Volume2, VolumeX, Youtube, Clock, AlertTriangle, Pencil, ChevronUp, ChevronDown, Square, BarChart3, Radio, Circle, Video, MoreHorizontal, Music, Timer, Link as LinkIcon, Image as ImageIcon, RotateCw, GripVertical, Eye, EyeOff, Share2, Home, Library, Wrench, MicVocal, User } from "lucide-react";
 import { ChordDiagram, ChordPopover } from "./components/ChordDiagram.jsx";
 import { Metronome } from "./components/Metronome.jsx";
 import { Tuner } from "./components/Tuner.jsx";
@@ -17,7 +17,8 @@ import { classifyLine, cleanCifraClub, cleanCifraClubText, cleanUGSong, extractP
 import { SAMPLE } from "./lib/sample.js";
 import { emptyLibrary, migrateLibrary, ensureSongIds, buildSongIndex, dropSongRefs, newSongId } from "./lib/library.js";
 import { STORAGE_KEY, idbAllRecs, idbDeleteRec, idbSaveRec, storageGet, storageSet, storageWorks } from "./lib/storage.js";
-import { C, CSS, FONT_MONO, FONT_UI, S } from "./lib/theme.js";
+import { C, CSS, FONT_MONO, FONT_UI, K, S } from "./lib/theme.js";
+import { USAGE_KEY, MIN_PLAY_SECS, emptyUsage, addTime, addPlay, monthSummary, monthKey, prevMonthKey, fmtHours } from "./lib/usage.js";
 
 /* ================================================================== */
 /*  Palco — cifras ao vivo: rolagem, transpor, capo, diagramas,        */
@@ -53,6 +54,16 @@ export default function Palco() {
   // rolagem: "std" = velocidade fixa; "smart" = ouve o microfone e acompanha os acordes
   const [scrollMode, setScrollMode] = useState(() => { try { return localStorage.getItem("palco:scrollMode") === "smart" ? "smart" : "std"; } catch (e) { return "std"; } });
   useEffect(() => { try { localStorage.setItem("palco:scrollMode", scrollMode); } catch (e) {} }, [scrollMode]);
+  // ---- telas com abas (MyStage) + estatísticas de uso (só neste aparelho)
+  const [tab, setTab] = useState("home");
+  const tabScrollRef = useRef(null);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [albumMenu, setAlbumMenu] = useState(null);
+  const [userName, setUserName] = useState(() => { try { return localStorage.getItem("palco:userName") || ""; } catch (e) { return ""; } });
+  useEffect(() => { try { localStorage.setItem("palco:userName", userName.trim()); } catch (e) {} }, [userName]);
+  const [lastSong, setLastSong] = useState(() => { try { return localStorage.getItem("palco:lastSong") || null; } catch (e) { return null; } });
+  const [usage, setUsage] = useState(() => { try { return JSON.parse(localStorage.getItem(USAGE_KEY)) || emptyUsage(); } catch (e) { return emptyUsage(); } });
+  useEffect(() => { try { localStorage.setItem(USAGE_KEY, JSON.stringify(usage)); } catch (e) {} }, [usage]);
   const [smart, setSmart] = useState({ on: false, status: "idle", pos: -1, hear: null, error: "" });   // status: idle | starting | listening | error
   const followerRef = useRef(null), levelRef = useRef(null), smartTargetRef = useRef(null), smartHoldRef = useRef(0), smartBackRef = useRef(false);
   const [hideTabs, setHideTabs] = useState(false);                 // ocultar solos/tablaturas (só letra + acordes)
@@ -435,6 +446,20 @@ export default function Palco() {
 
   /* palco: tela sempre acesa e teclas de pedal Bluetooth */
   const inSong = view === "album" && !!selectedSong;
+  const curSid = inSong ? selectedSong.sid : null;
+  useEffect(() => {
+    if (!curSid) return undefined;
+    setLastSong(curSid); try { localStorage.setItem("palco:lastSong", curSid); } catch (e) {}
+    let pending = 0, open = 0, counted = false;
+    const flush = () => { if (pending > 0) { const p = pending; pending = 0; setUsage((u) => addTime(u, p)); } };
+    const t = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      pending += 5; open += 5;
+      if (!counted && open >= MIN_PLAY_SECS) { counted = true; setUsage((u) => addPlay(u, curSid)); }
+      if (pending >= 30) flush();
+    }, 5000);
+    return () => { clearInterval(t); flush(); };
+  }, [curSid]);
   const anyModal = !!(tunerOpen || metroOpen || rename || mediasAllOpen || confirmAlbumDel || pickerOpen);
   // tela acesa enquanto a cifra está aberta, ou durante apresentação/gravação
   useEffect(() => {
@@ -1343,148 +1368,271 @@ export default function Palco() {
   /* ----------------------------- ALBUMS ---------------------------- */
   if (view === "albums") {
     const favCount = (library.favorites || []).filter((k) => songIndex.has(k)).length;
+    const hour = new Date().getHours();
+    const greet = hour < 5 ? "Boa noite" : hour < 12 ? "Bom dia" : hour < 18 ? "Boa tarde" : "Boa noite";
+    const last = lastSong ? songIndex.get(lastSong) : null;
+    const lastSet = last ? (library.settings || {})[lastSong] || {} : {};
+    const sum = monthSummary(usage, monthKey());
+    const prev = monthSummary(usage, prevMonthKey(monthKey()));
+    const diff = sum.secs - prev.secs;
+    const maxW = Math.max(1, ...sum.weeks);
+    const tops = sum.top.map((t) => ({ ...t, e: songIndex.get(t.id) })).filter((t) => t.e).slice(0, 5);
+    const maxTop = tops.length ? tops[0].n : 1;
+    const monthName = new Date().toLocaleDateString("pt-BR", { month: "long" });
+    const tabsDef = [["home", "Início", Home], ["lib", "Biblioteca", Library], ["stage", "Palco", MicVocal], ["tools", "Ferramentas", Wrench]];
+    const goTab = (t) => { setTab(t); setQuery(""); setSearchFocused(false); try { tabScrollRef.current && (tabScrollRef.current.scrollTop = 0); } catch (e) {} };
+    const songRow = (r, key, right) => (
+      <button key={key} className="ms-lift" style={S.cardRow} onMouseDown={(e) => e.preventDefault()} onClick={() => openSongRef(r.albumId, r.idx)}>
+        <Music2 size={16} color={C.amber} strokeWidth={2} />
+        <span style={S.resultMeta}><span style={{ ...S.resultTitle, fontWeight: 600 }}>{r.title}</span><span style={S.resultAlbum}>{r.albumName}</span></span>
+        {right || <ChevronLeft size={16} color={C.textFaint} style={{ transform: "rotate(180deg)" }} />}
+      </button>
+    );
+    const searchBox = (
+      <label style={S.search2}>
+        <Search size={18} color={C.textDim} strokeWidth={2} />
+        <span style={{ position: "absolute", left: -9999 }}>Buscar música</span>
+        <input className="palco-input" style={{ ...S.searchInput, padding: 0 }} value={query} onChange={(e) => setQuery(e.target.value)} onFocus={() => setSearchFocused(true)} onBlur={() => setTimeout(() => setSearchFocused(false), 180)} placeholder="Buscar música (toque para ver todas)" />
+        {(query || searchFocused) && <button className="palco-btn palco-icon" style={S.searchClear} aria-label="Limpar busca" onMouseDown={(e) => e.preventDefault()} onClick={() => { setQuery(""); setSearchFocused(false); }}><X size={15} strokeWidth={2.2} /></button>}
+      </label>
+    );
+    const searching = searchFocused || query.trim();
+    const searchResults = results.length === 0
+      ? <div style={S.emptyAlbums}><p style={S.emptySub}>{query.trim() ? `Nenhuma música começando com "${query.trim()}".` : "Nenhuma cifra importada ainda."}</p></div>
+      : <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>{!query.trim() && <div style={S.searchListHead}>Todas as cifras · mais recentes primeiro</div>}{results.map((r) => songRow(r, r.albumId + ":" + r.idx))}</div>;
+
+    const homeTab = (
+      <>
+        <div style={S.topRow}>
+          <div><p style={S.hello}>{greet}</p><h1 style={S.h1}>{userName ? `Olá, ${userName}` : "Olá!"}</h1></div>
+          <button className="ms-lift" style={S.avatar} onClick={() => setProfileOpen(true)} aria-label="Perfil, importar e backup">{userName ? userName.trim()[0].toUpperCase() : <User size={18} strokeWidth={2.2} />}</button>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: C.textDim, marginTop: -6 }}><span style={{ width: 8, height: 8, borderRadius: "50%", background: storageOK ? C.green : C.red }} />{storageOK ? "Salvo neste aparelho" : "Este navegador não está guardando os dados — faça backup"}</div>
+
+        {last ? (
+          <div style={S.card}>
+            <p style={S.kicker}>Continuar tocando</p>
+            <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <p style={{ ...S.bigTitle, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{last.song.title}</p>
+                <p style={S.sub}>{last.album.name}{lastSet.transpose ? ` · Tom ${lastSet.transpose > 0 ? "+" : ""}${lastSet.transpose}` : ""}{lastSet.capo ? ` · Capo ${lastSet.capo}` : ""}</p>
+              </div>
+              <button className="ms-glow ms-lift" style={S.playBig} onClick={() => openSongRef(last.albumId, last.idx)} aria-label={`Abrir ${last.song.title}`}><Play size={22} fill="currentColor" strokeWidth={0} /></button>
+            </div>
+          </div>
+        ) : library.albums.length === 0 ? (
+          <div style={S.card}>
+            <p style={S.kicker}>Comece por aqui</p>
+            <p style={S.bigTitle}>Importe suas cifras</p>
+            <p style={S.sub}>Cole do Cifra Club ou Ultimate-Guitar, envie um PDF ou restaure um backup.</p>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button className="ms-glow ms-lift" style={S.primary2} onClick={goImport}><FolderPlus size={18} /> Importar</button>
+              <button className="ms-lift" style={{ ...S.primary2, background: C.surface2, color: C.text }} onClick={triggerImport}><Upload size={18} /> Restaurar backup</button>
+            </div>
+          </div>
+        ) : null}
+
+        <div style={S.card}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }}>
+            <div>
+              <p style={S.kicker}>Seu mês · {monthName}</p>
+              <p style={S.statBig}>{fmtHours(sum.secs)} <span style={{ fontSize: 14, fontWeight: 600, color: C.textDim }}>tocando</span></p>
+              {prev.secs > 0 && <p style={{ margin: "6px 0 0", fontSize: 12, fontWeight: 700, color: diff >= 0 ? C.green : C.textDim }}>{diff >= 0 ? "+" : "−"}{fmtHours(Math.abs(diff))} {diff >= 0 ? "a mais" : "a menos"} que no mês passado</p>}
+            </div>
+            <div role="img" aria-label="Tempo tocando por semana" style={{ display: "flex", alignItems: "flex-end", gap: 6, height: 64 }}>
+              {sum.weeks.map((w, i) => (
+                <div key={i} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4 }}>
+                  <div style={{ width: 14, height: Math.max(4, Math.round(w / maxW * 46)), borderRadius: 6, background: w === maxW && w > 0 ? C.amber : "#5a4a32" }} />
+                  <span style={{ fontSize: 10, color: C.textDim }}>S{i + 1}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8, borderTop: "1px solid rgba(255,236,200,.08)", paddingTop: 12 }}>
+            <div><p style={S.statNum}>{sum.days}</p><p style={S.statLbl}>dias de uso</p></div>
+            <div><p style={S.statNum}>{(library.sessions || []).filter((x) => x.start && monthKey(new Date(x.start)) === monthKey()).length}</p><p style={S.statLbl}>apresentações</p></div>
+            <div><p style={S.statNum}>{sum.songs}</p><p style={S.statLbl}>músicas tocadas</p></div>
+          </div>
+        </div>
+
+        <p style={S.kickerDim}>Acesso rápido</p>
+        <div style={S.quickGrid}>
+          {[["Afinador", Mic, () => setTunerOpen(true)], ["Metrônomo", Timer, () => setMetroOpen(true)], ["Importar", FolderPlus, goImport], ["Gravações", Video, () => goTab("stage")]].map(([label, Ic, fn]) => (
+            <button key={label} className="ms-lift" style={S.quickBtn} onClick={fn}><span style={S.quickIcon}><Ic size={22} strokeWidth={2} /></span>{label}</button>
+          ))}
+        </div>
+
+        <p style={S.kickerDim}>Mais tocadas no mês</p>
+        {tops.length === 0 ? (
+          <p style={{ ...S.sub, marginTop: -6 }}>Abra uma cifra e toque por pelo menos 20 segundos — ela entra aqui.</p>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {tops.map((t, i) => (
+              <button key={t.id} className="ms-lift" style={S.cardRow} onClick={() => openSongRef(t.e.albumId, t.e.idx)}>
+                <span style={S.rank}>{i + 1}</span>
+                <span style={{ flex: 1, minWidth: 0 }}><span style={{ ...S.resultTitle, display: "block", fontWeight: 600 }}>{t.e.song.title}</span><span style={S.barTrack}><span style={{ ...S.barFill, width: `${Math.round(t.n / maxTop * 100)}%` }} /></span></span>
+                <span style={{ fontSize: 13, fontWeight: 700, width: 44, textAlign: "right" }}>{t.n}×</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </>
+    );
+
+    const libTab = (
+      <>
+        <div style={S.topRow}><h1 style={S.h1}>Biblioteca</h1><button className="ms-lift" style={{ ...S.primary2, height: 44, fontSize: 14 }} onClick={goImport}><FolderPlus size={17} /> Importar</button></div>
+        {searchBox}
+        {libMsg && <div style={S.libMsg}>{libMsg}</div>}
+        {searching ? searchResults : library.albums.length === 0 ? (
+          <div style={S.emptyAlbums}>
+            <div style={S.emptyIcon}><Disc3 size={28} color={C.textFaint} strokeWidth={1.5} /></div>
+            <p style={S.emptyTitle}>Nenhum álbum ainda</p>
+            <p style={S.emptySub}>Importe um álbum colando as cifras. Ele fica salvo aqui.</p>
+          </div>
+        ) : (
+          <>
+            <div style={S.albumGrid2}>
+              {favCount > 0 && (
+                <button className="ms-lift" style={{ ...S.albumCard2, borderColor: "rgba(240,168,51,.45)" }} onClick={() => openAlbum("__fav__")}>
+                  <span style={{ ...S.albumCover2, background: "rgba(240,168,51,.14)" }}><Star size={34} color={C.amber} fill={C.amber} strokeWidth={1.4} /></span>
+                  <span><span style={S.albumName2}>Favoritos</span><span style={S.albumCount2}>{favCount} {favCount === 1 ? "música" : "músicas"}</span></span>
+                </button>
+              )}
+              {library.albums.map((a) => (
+                <div key={a.id} style={{ position: "relative" }}>
+                  <button className="ms-lift" style={{ ...S.albumCard2, width: "100%", height: "100%" }} onClick={() => openAlbum(a.id)} onContextMenu={(e) => { e.preventDefault(); setAlbumMenu(a.id); }}>
+                    <span style={S.albumCover2}>{a.cover ? <img src={a.cover} alt="" style={S.albumCoverImg} /> : <Disc3 size={34} color={C.textFaint} strokeWidth={1.4} />}</span>
+                    <span><span style={S.albumName2}>{a.name}</span><span style={S.albumCount2}>{a.songs.length} {a.songs.length === 1 ? "música" : "músicas"}</span></span>
+                  </button>
+                  <button className="palco-btn" style={{ ...S.albumMore, top: 12, right: 12 }} onClick={() => setAlbumMenu(a.id)} aria-label={`Opções de ${a.name}`}><MoreHorizontal size={17} strokeWidth={2.4} /></button>
+                </div>
+              ))}
+            </div>
+            <p style={{ ...S.sub, textAlign: "center", fontSize: 12 }}>Toque em ⋯ (ou segure a pasta) para trocar a capa, renomear ou apagar.</p>
+          </>
+        )}
+      </>
+    );
+
+    const stageTab = (
+      <>
+        <div style={S.topRow}><h1 style={S.h1}>Palco</h1><button className="ms-lift" style={{ ...S.primary2, height: 44, fontSize: 14, background: C.surface2, color: C.text }} onClick={() => setView("sessions")}><BarChart3 size={17} /> Ranking</button></div>
+        <div style={S.card}>
+          <p style={{ ...S.kicker, color: C.red }}>Apresentação ao vivo</p>
+          {session ? (
+            <>
+              <p style={S.bigTitle}><span className="neon-pulse" style={{ ...S.sessionDot, display: "inline-block", marginRight: 8 }} />{session.name}</p>
+              <p style={{ ...S.statBig, fontFamily: FONT_MONO, fontSize: 30 }}>{clkLabel}</p>
+              {recOn && <div style={S.recRow}><span className="neon-pulse" style={S.recDot} /> Gravando áudio…</div>}
+              {recError && <div style={S.recWarn}>{recError}</div>}
+              <button className="ms-lift" style={{ ...S.primary2, background: C.red, color: "#fff" }} onClick={endSession}><Square size={16} fill="#fff" strokeWidth={0} /> Encerrar apresentação</button>
+            </>
+          ) : (
+            <>
+              <input className="palco-input" style={S.input} value={sessionName} onChange={(e) => setSessionName(e.target.value)} placeholder="Nome da apresentação (ex: Bar do Zé)" onKeyDown={(e) => { if (e.key === "Enter") startSession(); }} />
+              <button className="ms-glow ms-lift" style={S.primary2} onClick={startSession}><Play size={17} fill="currentColor" strokeWidth={0} /> Iniciar apresentação</button>
+              <p style={{ ...S.sub, fontSize: 12 }}>Cronômetro nas telas e gravação de áudio automática. Ao encerrar, os tempos vão para o Ranking.</p>
+            </>
+          )}
+        </div>
+
+        <div style={S.topRow}><p style={S.kickerDim}>Setlists</p><button className="palco-btn" style={{ ...S.iconGhost, minHeight: 36 }} onClick={newSetlist}><Plus size={15} strokeWidth={2.4} /> Novo setlist</button></div>
+        {setlists.length === 0 ? (
+          <p style={{ ...S.sub, marginTop: -6 }}>Monte a ordem do show em 2 partes, com o tempo aproximado total.</p>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {setlists.map((sl) => (
+              <button key={sl.id} className="ms-lift" style={S.cardRow} onClick={() => { setPlayed(new Set()); setOpenSetId(sl.id); setView("setlist"); }}>
+                <ListMusic size={18} color={C.teal} strokeWidth={2} />
+                <span style={S.resultMeta}><span style={{ ...S.resultTitle, fontWeight: 600 }}>{sl.name}</span><span style={S.resultAlbum}>{setlistCount(sl)} músicas · ~{fmtDur(setlistDur(sl))}</span></span>
+                <ChevronLeft size={16} color={C.textFaint} style={{ transform: "rotate(180deg)" }} />
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div style={S.topRow}><p style={S.kickerDim}>Gravações</p>{medias.length > 0 && <span style={{ fontSize: 12, color: C.textFaint }}>{medias.length} · {fmtBytes(medias.reduce((s2, m) => s2 + (m.size || 0), 0))}</span>}</div>
+        {medias.length === 0 ? (
+          <p style={{ ...S.sub, marginTop: -6 }}>Grave áudio ou vídeo dentro da cifra. As gravações ficam neste aparelho e dá para compartilhar no WhatsApp.</p>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {medias.slice(0, 3).map(mediaItemView)}
+            {medias.length > 3 && <button className="palco-btn" style={S.mediaMore} onClick={() => setMediasAllOpen(true)}><MoreHorizontal size={18} strokeWidth={2.2} /> Ver todas as {medias.length} gravações</button>}
+          </div>
+        )}
+      </>
+    );
+
+    const toolsTab = (
+      <>
+        <h1 style={S.h1}>Ferramentas</h1>
+        <Tuner inline />
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 10 }}>
+          {[["Metrônomo", "Tempo e compasso", Timer, () => setMetroOpen(true)], ["Acordes", "Diagramas e posições", Music, () => setView("chords")], ["Importar cifra", "Colar, PDF ou link", FolderPlus, goImport], ["Backup", "Salvar e restaurar", Download, () => setProfileOpen(true)]].map(([label, hint, Ic, fn]) => (
+            <button key={label} className="ms-lift" style={{ ...S.card, padding: "16px 14px", gap: 8, textAlign: "left", color: C.text, cursor: "pointer", minHeight: 96, fontFamily: FONT_UI }} onClick={fn}>
+              <Ic size={22} color={C.amber} strokeWidth={2} />
+              <span style={{ fontSize: 14, fontWeight: 700 }}>{label}</span>
+              <span style={{ fontSize: 12, color: C.textDim }}>{hint}</span>
+            </button>
+          ))}
+        </div>
+        <div style={S.buildFooter}>MyStage · versão {__BUILD__} · <button className="palco-btn" style={S.buildLink} onClick={forceUpdate}>Atualizar app</button></div>
+      </>
+    );
+
+    const menuAlbum = albumMenu ? library.albums.find((a) => a.id === albumMenu) : null;
     return (
       <div className="palco-root" style={S.page}>
         <style>{CSS}</style>
         <div style={S.glow} />
         {overlays}
-        <div className="palco-scroll" style={S.albumsWrap}>
-          <div style={S.albumsHead}>
-            <Wordmark />
-            <div style={S.libActions}>
-              <input ref={fileInputRef} type="file" accept="application/json,.json" onChange={importLibraryFile} style={{ display: "none" }} />
-              <div style={S.libRow}>
-                <button className="palco-btn palco-ghost" style={S.iconGhost} onClick={triggerImport} title="Restaurar de um backup"><Upload size={16} strokeWidth={2.1} /><span style={S.iconGhostLabel}>Restaurar</span></button>
-                <button className="palco-btn palco-ghost" style={S.iconGhost} onClick={exportLibrary} title="Salvar backup"><Download size={16} strokeWidth={2.1} /><span style={S.iconGhostLabel}>Backup</span></button>
-                <button className="palco-btn palco-ghost" style={S.iconGhost} onClick={() => setView("sessions")} title="Histórico e ranking"><BarChart3 size={16} strokeWidth={2.1} /><span style={S.iconGhostLabel}>Sessões</span></button>
-              </div>
-              <div style={S.libRow}>
-                <button className="palco-btn palco-ghost" style={S.iconGhost} onClick={forceUpdate} title="Buscar a versão mais recente do app"><RotateCw size={16} strokeWidth={2.1} /><span style={S.iconGhostLabel}>Atualizar</span></button>
-                <button className="palco-btn palco-primary" style={S.btnPrimary} onClick={goImport}><FolderPlus size={18} strokeWidth={2.2} /> Importar álbum</button>
-              </div>
-            </div>
-          </div>
-
-          <div style={S.searchWrap}>
-            <Search size={17} color={C.textFaint} strokeWidth={2} />
-            <input className="palco-input" style={S.searchInput} value={query} onChange={(e) => setQuery(e.target.value)} onFocus={() => setSearchFocused(true)} onBlur={() => setTimeout(() => setSearchFocused(false), 180)} placeholder="Buscar música (toque para ver todas)…" />
-            {(query || searchFocused) && <button className="palco-btn palco-icon" style={S.searchClear} onMouseDown={(e) => e.preventDefault()} onClick={() => { setQuery(""); setSearchFocused(false); }}><X size={15} strokeWidth={2.2} /></button>}
-          </div>
-
-          <Tuner inline />
-          <button className="palco-btn" style={S.chordLibEntry} onClick={() => setView("chords")}><Music size={16} color={C.amber} strokeWidth={2.2} /><span style={{ fontWeight: 600 }}>Biblioteca de acordes</span><span style={{ marginLeft: "auto", color: C.textFaint, fontSize: 18 }}>›</span></button>
-
-          <div style={S.setlistHome}>
-            <div style={S.sectionHead}><ListMusic size={16} color={C.amber} strokeWidth={2.2} /><span style={S.sessionCardTitle}>Setlists</span><button className="palco-btn palco-ghost" style={{ ...S.iconGhost, marginLeft: "auto" }} onClick={newSetlist}><Plus size={15} strokeWidth={2.4} /> Criar setlist</button></div>
-            {setlists.length === 0 ? (
-              <p style={S.sessionHint}>Monte a ordem do show em 2 partes, escolhendo entre todas as músicas e vendo o tempo aproximado total.</p>
-            ) : (
-              <div style={S.setlistCardRow}>
-                {setlists.map((sl) => (
-                  <div key={sl.id} className="palco-album palco-btn" style={S.setlistHomeCard} onClick={() => { setPlayed(new Set()); setOpenSetId(sl.id); setView("setlist"); }} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Enter" && (setPlayed(new Set()), setOpenSetId(sl.id), setView("setlist"))}>
-                    <div style={S.setlistHomeIcon}><ListMusic size={20} color={C.amber} strokeWidth={2} /></div>
-                    <div style={S.albumName}>{sl.name}</div>
-                    <div style={S.albumCount}>{setlistCount(sl)} músicas · ~{fmtDur(setlistDur(sl))}</div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {libMsg && <div style={S.libMsg}>{libMsg}</div>}
-          {!storageOK && <div style={S.storageNote}>Este navegador não está guardando os dados entre sessões (comum ao abrir arquivo local). Use <strong>Backup</strong> e <strong>Restaurar</strong>, ou hospede em https.</div>}
-
-          {(searchFocused || query.trim()) ? (
-            results.length === 0 ? (
-              <div style={S.emptyAlbums}><p style={S.emptySub}>{query.trim() ? `Nenhuma música começando com "${query.trim()}".` : "Nenhuma cifra importada ainda."}</p></div>
-            ) : (
-              <div style={{ marginTop: 8 }}>
-                {!query.trim() && <div style={S.searchListHead}>Todas as cifras · mais recentes primeiro</div>}
-                {results.map((r) => (
-                  <button key={r.albumId + ":" + r.idx} className="palco-song palco-btn" style={S.resultItem} onMouseDown={(e) => e.preventDefault()} onClick={() => openSongRef(r.albumId, r.idx)}>
-                    <Music2 size={15} color={C.textFaint} strokeWidth={2} />
-                    <span style={S.resultMeta}><span style={S.resultTitle}>{r.title}</span><span style={S.resultAlbum}>{r.albumName}</span></span>
-                    <span className="palco-chev" style={S.songChev}>›</span>
-                  </button>
-                ))}
-              </div>
-            )
-          ) : library.albums.length === 0 ? (
-            <div style={S.emptyAlbums}>
-              <div style={S.emptyIcon}><Disc3 size={28} color={C.textFaint} strokeWidth={1.5} /></div>
-              <p style={S.emptyTitle}>Nenhum álbum ainda</p>
-              <p style={S.emptySub}>Importe um álbum colando as cifras. Ele fica salvo aqui.</p>
-              <button className="palco-btn palco-ghost" style={{ ...S.btnGhost, marginTop: 18 }} onClick={goImport}><FolderPlus size={17} strokeWidth={2} /> Importar o primeiro álbum</button>
-            </div>
-          ) : (
-            <div style={S.albumGrid}>
-              {favCount > 0 && (
-                <div className="palco-album palco-btn" style={{ ...S.albumCard, borderColor: "rgba(240,168,51,.35)" }} onClick={() => openAlbum("__fav__")} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Enter" && openAlbum("__fav__")}>
-                  <div style={S.albumTop}><div style={{ ...S.albumIcon, background: "rgba(240,168,51,.12)", borderColor: "rgba(240,168,51,.4)" }}><Star size={22} color={C.amber} fill={C.amber} strokeWidth={1.6} /></div></div>
-                  <div style={S.albumName}>Favoritos</div>
-                  <div style={S.albumCount}>{favCount} {favCount === 1 ? "música" : "músicas"}</div>
-                </div>
-              )}
-              {library.albums.map((a) => (
-                <div key={a.id} className="palco-album palco-btn" style={S.albumCard} onClick={() => openAlbum(a.id)} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Enter" && openAlbum(a.id)}>
-                  <div style={S.albumCover}>
-                    {a.cover ? <img src={a.cover} alt="" style={S.albumCoverImg} /> : <div style={S.albumCoverEmpty}><Disc3 className="palco-disc" size={26} color={C.textFaint} strokeWidth={1.5} /></div>}
-                    <div style={S.albumCoverBtns} onClick={(e) => e.stopPropagation()}>
-                      <button className="palco-btn" style={S.coverBtn} onClick={() => { setCoverUrl(typeof a.cover === "string" && !a.cover.startsWith("data:") ? a.cover : ""); setCoverFor(a.id); }} title="Capa do álbum"><ImageIcon size={13} strokeWidth={2.1} /></button>
-                      <button className="palco-btn" style={S.coverBtn} onClick={() => setRename({ kind: "album", albumId: a.id, value: a.name })} title="Renomear álbum"><Pencil size={13} strokeWidth={2.1} /></button>
-                      <button className="palco-btn" style={S.coverBtn} onClick={() => setConfirmAlbumDel({ id: a.id, name: a.name, count: a.songs.length })} title="Apagar álbum"><Trash2 size={13} strokeWidth={2} /></button>
-                    </div>
-                  </div>
-                  <div style={S.albumName}>{a.name}</div>
-                  <div style={S.albumCount}>{a.songs.length} {a.songs.length === 1 ? "música" : "músicas"}</div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div style={{ ...S.setlistHome, marginTop: 22 }}>
-            <div style={S.sectionHead}><Video size={16} color={C.amber} strokeWidth={2.2} /><span style={S.sessionCardTitle}>Mídias</span>{medias.length > 0 && <span style={{ ...S.iconGhostLabel, marginLeft: "auto", color: C.textFaint, fontSize: 12 }}>{medias.length} · {fmtBytes(medias.reduce((s, m) => s + (m.size || 0), 0))}</span>}</div>
-            {medias.length === 0 ? (
-              <p style={S.sessionHint}>Suas gravações de áudio e vídeo aparecem aqui — dá pra rever, baixar de novo e apagar. Elas ficam salvas neste aparelho.</p>
-            ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {medias.slice(0, 3).map(mediaItemView)}
-                {medias.length > 3 && (
-                  <button className="palco-btn" style={S.mediaMore} onClick={() => setMediasAllOpen(true)} title="Ver todas as gravações"><MoreHorizontal size={18} strokeWidth={2.2} /> Ver todas as {medias.length} gravações</button>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div style={{ ...S.sessionCard, marginTop: 22 }}>
-            <div style={S.sessionCardTop}><Radio size={16} color={C.red} strokeWidth={2.2} /><span style={S.sessionCardTitle}>Apresentação ao vivo</span></div>
-            {session ? (
-              <>
-                <div style={S.sessionRow}>
-                  <span style={S.sessionLive}><span className="neon-pulse" style={S.sessionDot} /> {session.name} · <span style={{ fontFamily: FONT_MONO, fontWeight: 700, color: C.text }}>{clkLabel}</span></span>
-                  <button className="palco-btn palco-primary" style={{ ...S.btnPrimary, background: C.red, color: "#fff" }} onClick={endSession}><Square size={15} strokeWidth={2.4} fill="#fff" /> Encerrar</button>
-                </div>
-                {recOn && <div style={S.recRow}><span className="neon-pulse" style={S.recDot} /> Gravando áudio… (o arquivo é baixado ao encerrar)</div>}
-                {recError && <div style={S.recWarn}>{recError}</div>}
-              </>
-            ) : (
-              <div style={S.sessionRow}>
-                <input className="palco-input" style={{ ...S.input, flex: 1, minWidth: 160 }} value={sessionName} onChange={(e) => setSessionName(e.target.value)} placeholder="Nome da apresentação (ex: Bar do Zé)" onKeyDown={(e) => { if (e.key === "Enter") startSession(); }} />
-                <button className="palco-btn palco-primary" style={{ ...S.btnPrimary, background: C.red, color: "#fff" }} onClick={startSession}><Play size={16} strokeWidth={2.4} fill="#fff" /> Iniciar</button>
-              </div>
-            )}
-            <p style={S.sessionHint}>Ao iniciar, o cronômetro aparece nas telas e o <strong>áudio é gravado pelo microfone</strong>. Ao encerrar, o setlist e os tempos ficam em <strong>Sessões</strong> e a <strong>gravação é baixada</strong>. (Gravar precisa de https + permissão do microfone.)</p>
-          </div>
-
-          <div style={S.buildFooter}>MyStage · versão {__BUILD__} · <button className="palco-btn" style={S.buildLink} onClick={forceUpdate}>Atualizar app</button></div>
+        <input ref={fileInputRef} type="file" accept="application/json,.json" onChange={importLibraryFile} style={{ display: "none" }} />
+        <div ref={tabScrollRef} className="palco-scroll" style={S.tabsWrap}>
+          {tab === "home" ? homeTab : tab === "lib" ? libTab : tab === "stage" ? stageTab : toolsTab}
         </div>
+        <nav style={S.tabBar} aria-label="Navegação principal">
+          {tabsDef.map(([id, label, Ic]) => (
+            <button key={id} className="ms-tab" style={{ ...S.tabBtn, color: tab === id ? C.amber : C.textDim }} onClick={() => goTab(id)} aria-current={tab === id ? "page" : undefined}>
+              <Ic size={22} strokeWidth={2} />{label}
+            </button>
+          ))}
+        </nav>
+
+        {profileOpen && (
+          <div style={S.tunerOverlay} onClick={() => setProfileOpen(false)}>
+            <div style={{ ...S.pickerCard, display: "flex", flexDirection: "column", gap: 10 }} onClick={(e) => e.stopPropagation()}>
+              <div style={S.tunerHead}><div style={{ display: "flex", alignItems: "center", gap: 9 }}><User size={17} color={C.amber} strokeWidth={2.2} /><span style={S.tunerTitle}>Perfil</span></div><button className="palco-btn palco-icon" style={S.popClose} onClick={() => setProfileOpen(false)} aria-label="Fechar"><X size={17} strokeWidth={2.2} /></button></div>
+              <label style={{ ...S.fieldLabel, marginTop: 0 }}>Seu nome</label>
+              <input className="palco-input" style={S.input} value={userName} onChange={(e) => setUserName(e.target.value)} placeholder="Como quer ser chamado" />
+              <button className="ms-lift" style={S.sheetRow} onClick={() => { setProfileOpen(false); goImport(); }}><FolderPlus size={18} color={C.amber} /> Importar álbum</button>
+              <button className="ms-lift" style={S.sheetRow} onClick={exportLibrary}><Download size={18} color={C.amber} /> Fazer backup (baixar arquivo)</button>
+              <button className="ms-lift" style={S.sheetRow} onClick={triggerImport}><Upload size={18} color={C.amber} /> Restaurar backup</button>
+              <button className="ms-lift" style={S.sheetRow} onClick={forceUpdate}><RotateCw size={18} color={C.amber} /> Atualizar app</button>
+              {libMsg && <div style={S.libMsg}>{libMsg}</div>}
+              <p style={{ ...S.sub, fontSize: 12 }}>Conta Google e pasta da banda chegam na próxima etapa. Versão {__BUILD__}.</p>
+            </div>
+          </div>
+        )}
+        {menuAlbum && (
+          <div style={S.tunerOverlay} onClick={() => setAlbumMenu(null)}>
+            <div style={{ ...S.pickerCard, display: "flex", flexDirection: "column", gap: 10 }} onClick={(e) => e.stopPropagation()}>
+              <div style={S.tunerHead}><span style={S.tunerTitle}>{menuAlbum.name}</span><button className="palco-btn palco-icon" style={S.popClose} onClick={() => setAlbumMenu(null)} aria-label="Fechar"><X size={17} strokeWidth={2.2} /></button></div>
+              <button className="ms-lift" style={S.sheetRow} onClick={() => { setAlbumMenu(null); setCoverUrl(typeof menuAlbum.cover === "string" && !menuAlbum.cover.startsWith("data:") ? menuAlbum.cover : ""); setCoverFor(menuAlbum.id); }}><ImageIcon size={18} color={C.amber} /> Trocar capa</button>
+              <button className="ms-lift" style={S.sheetRow} onClick={() => { setAlbumMenu(null); setRename({ kind: "album", albumId: menuAlbum.id, value: menuAlbum.name }); }}><Pencil size={18} color={C.amber} /> Renomear</button>
+              <button className="ms-lift" style={{ ...S.sheetRow, color: C.red }} onClick={() => { setAlbumMenu(null); setConfirmAlbumDel({ id: menuAlbum.id, name: menuAlbum.name, count: menuAlbum.songs.length }); }}><Trash2 size={18} /> Apagar álbum</button>
+            </div>
+          </div>
+        )}
+        {tunerOpen && <Tuner onClose={() => setTunerOpen(false)} />}
+        {metroOpen && <Metronome onClose={() => setMetroOpen(false)} />}
         {renameModal}
         {coverModal}
         {confirmDelModal}
         {mediasAllOpen && (
           <div style={S.tunerOverlay} onClick={() => setMediasAllOpen(false)}>
             <div style={S.pickerCard} onClick={(e) => e.stopPropagation()}>
-              <div style={S.tunerHead}><div style={{ display: "flex", alignItems: "center", gap: 9 }}><Video size={17} color={C.amber} strokeWidth={2.2} /><span style={S.tunerTitle}>Mídias ({medias.length})</span></div><button className="palco-btn palco-icon" style={S.popClose} onClick={() => setMediasAllOpen(false)}><X size={16} strokeWidth={2.3} /></button></div>
+              <div style={S.tunerHead}><div style={{ display: "flex", alignItems: "center", gap: 9 }}><Video size={17} color={C.amber} strokeWidth={2.2} /><span style={S.tunerTitle}>Gravações ({medias.length})</span></div><button className="palco-btn palco-icon" style={S.popClose} onClick={() => setMediasAllOpen(false)} aria-label="Fechar"><X size={17} strokeWidth={2.2} /></button></div>
               <div className="palco-scroll" style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: "62vh", overflowY: "auto", marginTop: 6 }}>
                 {medias.map(mediaItemView)}
               </div>
@@ -1639,7 +1787,7 @@ export default function Palco() {
         )}
 
         {showMain && (
-          <main style={S.main}>
+          <main style={selectedSong ? { ...S.main, background: K.bg, borderLeftColor: K.line } : S.main}>
             {!selectedSong ? (
               <div style={S.empty}><div style={S.emptyIcon}><Music2 size={26} color={C.textFaint} strokeWidth={1.6} /></div><p style={S.emptyTitle}>Selecione uma música</p><p style={S.emptySub}>Escolha um título na lista para abrir a cifra.</p></div>
             ) : (
@@ -1718,10 +1866,10 @@ export default function Palco() {
                           const hl = smartKey != null && lk === smartKey ? S.smartLine : null;
                           const lineProps = smartOnLines ? { "data-lk": lk, onClick: () => smartJumpToLine(ln) } : { "data-lk": lk };
                           if (ln.kind === "blank") return <div key={ln.key} ref={kON ? setRef(ln.key) : undefined} style={{ height: effFs * 0.7 }} />;
-                          if (ln.kind === "section") return <div key={ln.key} {...lineProps} ref={kON ? setRef(ln.key) : undefined} style={{ color: C.teal, fontWeight: 600, whiteSpace: "pre" }}>{ln.text}</div>;
-                          if (ln.kind === "chord") return <div key={ln.key} {...lineProps} ref={kON ? setRef(ln.key) : undefined} style={{ color: C.amber, fontWeight: 700, whiteSpace: "pre", ...(ln.tab ? S.tabLine : null), ...hl }}>{renderChordLine(ln.text, displayShift, onChordTap, simplify)}</div>;
+                          if (ln.kind === "section") return <div key={ln.key} {...lineProps} ref={kON ? setRef(ln.key) : undefined} style={{ color: K.section, fontWeight: 700, whiteSpace: "pre" }}>{ln.text}</div>;
+                          if (ln.kind === "chord") return <div key={ln.key} {...lineProps} ref={kON ? setRef(ln.key) : undefined} style={{ color: K.chord, fontWeight: 700, whiteSpace: "pre", ...(ln.tab ? S.tabLine : null), ...hl }}>{renderChordLine(ln.text, displayShift, onChordTap, simplify)}</div>;
                           if (kON && karSync.wordsByLine[ln.key]) return <div key={ln.key} ref={setRef(ln.key)} style={{ whiteSpace: "pre" }}>{renderKaraokeLyric(ln.text, karSync.wordsByLine[ln.key], kar.time, ln.key, activeKey)}</div>;
-                          return <div key={ln.key} {...lineProps} ref={kON ? setRef(ln.key) : undefined} style={{ color: C.text, whiteSpace: "pre", ...(ln.tab ? S.tabLine : null) }}>{ln.text || " "}</div>;
+                          return <div key={ln.key} {...lineProps} ref={kON ? setRef(ln.key) : undefined} style={{ color: K.lyric, fontWeight: 500, whiteSpace: "pre", ...(ln.tab ? S.tabLine : null) }}>{ln.text || " "}</div>;
                         });
                       })()}
                       <div style={{ height: 160 }} />

@@ -5,6 +5,9 @@ export const C = {
   textFaint: "#8C8068", amber: "#F0A833", amberDeep: "#c4861f", teal: "#79B7A6",
   red: "#E0683C", green: "#7BC47F",
 };
+// tela da cifra: sem efeitos, contraste máximo
+export const K = { bg: "#000000", head: "#0b0b0b", btn: "#161616", line: "#262626", chord: "#FFC24A", chordDim: "#E0A030", lyric: "#FFFFFF", section: "#7FD1BC", dim: "#BDBDBD" };
+export const GLASS = { background: "rgba(38,32,25,.62)", backdropFilter: "blur(14px)", WebkitBackdropFilter: "blur(14px)", border: "1px solid rgba(255,236,200,.09)" };
 export const NEON_GREEN = "#39F06E";          // diagramas de acorde (verde neon)
 export const FONT_UI = "'Inter', system-ui, -apple-system, sans-serif";
 export const FONT_DISPLAY = "'Space Grotesk', 'Inter', system-ui, sans-serif";
@@ -45,18 +48,22 @@ export const CSS = `
 .palco-primary:hover{box-shadow:0 0 22px rgba(240,168,51,.5);}
 .palco-chip:hover{box-shadow:0 0 16px rgba(240,168,51,.3);}
 .palco-album:hover{box-shadow:0 0 26px rgba(240,168,51,.14);}
+.ms-glow{box-shadow:0 0 0 1px rgba(240,168,51,.5),0 8px 28px rgba(240,168,51,.35);}
+.ms-lift{transition:transform .12s ease;}.ms-lift:active{transform:scale(.97);}
+.ms-tab:focus-visible,.ms-lift:focus-visible{outline:2px solid ${C.amber};outline-offset:2px;}
+.ms-hscroll::-webkit-scrollbar{display:none;}
 .neon{box-shadow:0 0 18px rgba(240,168,51,.5);}
 .neon-text{text-shadow:0 0 12px rgba(240,168,51,.55);}
 @keyframes neonPulse{0%,100%{box-shadow:0 0 14px rgba(240,168,51,.45);}50%{box-shadow:0 0 26px rgba(240,168,51,.75);}}
 .neon-pulse{animation:neonPulse 1.8s ease-in-out infinite;}
-@media (prefers-reduced-motion: reduce){.palco-btn,.palco-chev,.palco-ev,.neon-pulse{transition:none!important;animation:none!important;}}
+@media (prefers-reduced-motion: reduce){.palco-btn,.palco-chev,.palco-ev,.neon-pulse,.ms-lift{transition:none!important;animation:none!important;}}
 `;
 
 
 /* ----------------------------- styles ----------------------------- */
 export const S = {
   page: { minHeight: "100dvh", height: "100dvh", background: C.bg, color: C.text, fontFamily: FONT_UI, position: "relative", overflow: "hidden" },
-  glow: { position: "absolute", top: -200, left: "50%", transform: "translateX(-50%)", width: 700, height: 500, background: `radial-gradient(ellipse at center, ${C.bgGlow} 0%, transparent 70%)`, pointerEvents: "none" },
+  glow: { position: "absolute", inset: 0, background: "radial-gradient(120% 55% at 10% -10%, rgba(240,168,51,.24), transparent 60%), radial-gradient(90% 45% at 110% 18%, rgba(121,183,166,.18), transparent 60%), radial-gradient(80% 45% at 50% 115%, rgba(240,168,51,.10), transparent 60%)", pointerEvents: "none" },
   albumsWrap: { position: "relative", maxWidth: 980, margin: "0 auto", padding: "calc(44px + env(safe-area-inset-top)) 24px 64px", height: "100%", overflowY: "auto", zIndex: 1 },
   albumsHead: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, flexWrap: "wrap", marginBottom: 18 },
   libActions: { display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 8 },
@@ -351,4 +358,38 @@ export const S = {
   gigHint: { fontSize: 12, color: C.textFaint, lineHeight: 1.5, margin: 0 },
   // ----- Renomear música -----
   renameCard: { width: "100%", maxWidth: 380, background: C.surface, border: `1px solid ${C.border}`, borderRadius: 18, padding: 18, boxShadow: "0 24px 70px rgba(0,0,0,.6)" },
+
+  /* ---------- MyStage: telas com abas (Início, Biblioteca, Palco, Ferramentas) ---------- */
+  tabsWrap: { position: "relative", maxWidth: 720, margin: "0 auto", padding: "calc(20px + env(safe-area-inset-top)) 18px calc(110px + env(safe-area-inset-bottom))", height: "100%", overflowY: "auto", zIndex: 1, display: "flex", flexDirection: "column", gap: 16 },
+  tabBar: { ...GLASS, position: "fixed", left: 12, right: 12, bottom: "calc(12px + env(safe-area-inset-bottom))", maxWidth: 560, margin: "0 auto", height: 64, borderRadius: 22, display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", padding: "0 4px", zIndex: 20 },
+  tabBtn: { background: "none", border: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 4, fontFamily: FONT_UI, fontSize: 11, fontWeight: 700, cursor: "pointer", minHeight: 44 },
+  hello: { margin: 0, fontSize: 13, color: C.textDim },
+  h1: { margin: "2px 0 0", fontFamily: FONT_DISPLAY, fontSize: 28, fontWeight: 700, letterSpacing: "-0.5px", color: C.text },
+  topRow: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 },
+  avatar: { width: 44, height: 44, borderRadius: "50%", border: "1px solid rgba(240,168,51,.5)", background: C.surface2, color: C.amber, fontWeight: 800, fontSize: 16, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0 },
+  card: { ...GLASS, borderRadius: 22, padding: 18, display: "flex", flexDirection: "column", gap: 12 },
+  cardRow: { ...GLASS, borderRadius: 16, padding: "12px 14px", display: "flex", alignItems: "center", gap: 12, color: C.text, textAlign: "left", width: "100%", minHeight: 56, cursor: "pointer", fontFamily: FONT_UI },
+  kicker: { margin: 0, fontSize: 11, fontWeight: 700, letterSpacing: "1.2px", color: C.teal, textTransform: "uppercase" },
+  kickerDim: { margin: "4px 0 0", fontSize: 11, fontWeight: 700, letterSpacing: "1.2px", color: C.textDim, textTransform: "uppercase" },
+  bigTitle: { margin: 0, fontFamily: FONT_DISPLAY, fontSize: 21, fontWeight: 700, color: C.text },
+  sub: { margin: "3px 0 0", fontSize: 13, color: C.textDim },
+  playBig: { width: 56, height: 56, borderRadius: "50%", border: 0, background: C.amber, color: "#1a140a", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0 },
+  statBig: { margin: "6px 0 0", fontFamily: FONT_DISPLAY, fontSize: 34, fontWeight: 700, lineHeight: 1, color: C.text },
+  statNum: { margin: 0, fontFamily: FONT_DISPLAY, fontSize: 20, fontWeight: 700, color: C.amber },
+  statLbl: { margin: 0, fontSize: 12, color: C.textDim },
+  quickGrid: { display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 10 },
+  quickBtn: { display: "flex", flexDirection: "column", alignItems: "center", gap: 6, background: "none", border: 0, color: C.text, padding: 0, cursor: "pointer", fontFamily: FONT_UI, fontSize: 11, fontWeight: 600 },
+  quickIcon: { ...GLASS, width: 56, height: 56, borderRadius: 18, display: "flex", alignItems: "center", justifyContent: "center", color: C.amber },
+  rank: { fontFamily: FONT_DISPLAY, fontSize: 18, fontWeight: 700, color: C.amber, width: 20, flexShrink: 0 },
+  barTrack: { display: "block", height: 4, borderRadius: 99, background: C.border, marginTop: 7 },
+  barFill: { display: "block", height: 4, borderRadius: 99, background: C.teal },
+  search2: { ...GLASS, borderRadius: 16, height: 48, display: "flex", alignItems: "center", gap: 10, padding: "0 14px" },
+  albumGrid2: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(104px, 1fr))", gap: 10 },
+  albumCard2: { ...GLASS, borderRadius: 18, padding: "8px 8px 12px", display: "flex", flexDirection: "column", gap: 8, textAlign: "left", color: C.text, cursor: "pointer", position: "relative", fontFamily: FONT_UI },
+  albumCover2: { position: "relative", width: "100%", aspectRatio: "1 / 1", borderRadius: 12, overflow: "hidden", background: `linear-gradient(145deg, ${C.surface2}, ${C.bg})`, display: "flex", alignItems: "center", justifyContent: "center" },
+  albumMore: { position: "absolute", top: 4, right: 4, width: 32, height: 32, borderRadius: 10, border: 0, background: "rgba(10,8,6,.72)", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" },
+  albumName2: { display: "block", fontFamily: FONT_DISPLAY, fontSize: 14, fontWeight: 700, lineHeight: 1.2, color: C.text, padding: "0 4px", overflowWrap: "anywhere" },
+  albumCount2: { display: "block", marginTop: 3, fontSize: 12, color: C.textDim, padding: "0 4px" },
+  sheetRow: { width: "100%", display: "flex", alignItems: "center", gap: 12, padding: "0 14px", minHeight: 52, borderRadius: 14, border: 0, background: C.surface2, color: C.text, fontFamily: FONT_UI, fontSize: 15, fontWeight: 600, cursor: "pointer", textAlign: "left" },
+  primary2: { height: 52, borderRadius: 16, border: 0, background: C.amber, color: "#1a140a", fontFamily: FONT_UI, fontSize: 16, fontWeight: 800, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "0 18px" },
 };

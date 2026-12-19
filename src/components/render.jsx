@@ -1,7 +1,7 @@
 import React from "react";
 import { TIME_TOKEN_RE, simplifyChord, transposeToken } from "../lib/music.js";
 import { CHORD_RE } from "../lib/parser.js";
-import { C } from "../lib/theme.js";
+import { C, K } from "../lib/theme.js";
 
 /* ------------------ render de linha de acordes -------------------- */
 export function renderChordLine(text, shift, onChordTap, simplify) {
@@ -57,7 +57,7 @@ export function renderGameChordLine(text, shift, ctr, statusArr, activeIdx, elsR
     }
     if (isChord) {
       const disp = transposeToken(tok, shift);
-      nodes.push(<span key={i} className="palco-chord" style={{ color: C.amber, fontWeight: 700 }} onClick={(e) => onChordTap(disp, e)}>{disp}</span>);
+      nodes.push(<span key={i} className="palco-chord" style={{ color: K.chord, fontWeight: 700 }} onClick={(e) => onChordTap(disp, e)}>{disp}</span>);
     } else {
       nodes.push(<span key={i}>{tok}</span>);
     }
@@ -77,7 +77,7 @@ export function renderKaraokeLyric(text, words, time, li, activeKey) {
     const sung = w && time >= w.t;
     const cur = activeKey === li + ":" + wi;
     nodes.push(
-      <span key={i} style={{ color: sung && !cur ? C.amber : C.text, fontWeight: cur ? 700 : 400, background: cur ? "rgba(240,168,51,.22)" : "transparent", borderRadius: 4, transition: "color .12s, background .12s" }}>{p.t}</span>
+      <span key={i} style={{ color: sung && !cur ? K.chord : K.lyric, fontWeight: cur ? 700 : 400, background: cur ? "rgba(240,168,51,.22)" : "transparent", borderRadius: 4, transition: "color .12s, background .12s" }}>{p.t}</span>
     );
     wi++;
   }
