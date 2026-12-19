@@ -532,16 +532,22 @@ export default function Palco() {
     if (!playing) return;
     const el = scrollRef.current; if (!el) return;
     if (el.scrollTop + el.clientHeight >= el.scrollHeight - 2) el.scrollTop = 0;
-    let last = performance.now();
+    // posição em ponto flutuante: a parte inteira vai no scrollTop e a fração num
+    // translate da cifra (GPU) → movimento contínuo mesmo em velocidade baixa
+    const inner = el.firstElementChild;
+    let last = performance.now(), pos = el.scrollTop, setTop = el.scrollTop;
     const step = (now) => {
-      const dt = now - last; last = now;
-      accRef.current += (speed * 28 * dt) / 1000;
-      if (accRef.current >= 1) { const inc = Math.floor(accRef.current); el.scrollTop += inc; accRef.current -= inc; }
+      const dt = Math.min(100, now - last); last = now;
+      if (Math.abs(el.scrollTop - setTop) > 1.5) pos = el.scrollTop;          // a pessoa rolou com o dedo
+      pos += (speed * 28 * dt) / 1000;
+      const ip = Math.floor(pos);
+      if (ip !== setTop) { el.scrollTop = ip; setTop = el.scrollTop; if (setTop < ip) pos = setTop; }
+      if (inner) inner.style.transform = `translate3d(0,${-(pos - setTop).toFixed(3)}px,0)`;
       if (el.scrollTop + el.clientHeight >= el.scrollHeight - 1) { setPlaying(false); return; }
       rafRef.current = requestAnimationFrame(step);
     };
     rafRef.current = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(rafRef.current);
+    return () => { cancelAnimationFrame(rafRef.current); if (inner) inner.style.transform = ""; };
   }, [playing, speed]);
 
   /* palco: tela sempre acesa e teclas de pedal Bluetooth */
@@ -2007,7 +2013,7 @@ export default function Palco() {
 
                 <div style={S.cifraWrap}>
                   <div ref={scrollRef} className="palco-scroll" style={{ ...S.cifraScroll, touchAction: "pan-x pan-y" }} onPointerDown={onCifraDown} onPointerMove={onCifraMove} onPointerUp={onCifraUp} onPointerCancel={onCifraUp}>
-                    <div style={{ ...S.cifra, fontSize: effFs, lineHeight: 1.5 }}>
+                    <div style={{ ...S.cifra, fontSize: effFs, lineHeight: 1.5, willChange: playing ? "transform" : "auto" }}>
                       {(() => {
                         const kON = mode === "karaoke" && karSync;
                         let activeKey = null;

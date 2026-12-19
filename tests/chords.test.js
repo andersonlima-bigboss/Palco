@@ -135,5 +135,43 @@ test("buildChordSequence ignora tablatura e texto, e conta acordes repetidos", (
   ];
   const { vocab, seq } = buildChordSequence(ls, 0);
   assert.deepEqual(seq.map((s) => s.label), ["C", "G", "Am", "F", "C/E", "G7"]);
-  assert.equal(vocab.length, 6);
+  assert.equal(vocab.length, 4);   // C/E conta como C e G7 como G (mesma família)
+});
+
+test("família do acorde: sus, 7, 9 e baixo invertido viram o mesmo acorde", async () => {
+  const { chordFamily } = await import("../src/lib/chords.js");
+  assert.equal(chordFamily("Asus2"), "A");
+  assert.equal(chordFamily("A7/C#"), "A");
+  assert.equal(chordFamily("G#sus4"), "G#");
+  assert.equal(chordFamily("Abm7"), "G#m");
+  assert.equal(chordFamily("F#m11/E"), "F#m");
+  assert.equal(chordFamily("Bdim"), "Bdim");
+});
+
+test("não pula linhas quando um acorde parecido aparece mais à frente", () => {
+  const sr = 44100;
+  // como na cifra real: Asus2 e A, G#sus4 e G# soam quase igual
+  const { vocab, seq } = buildChordSequence(lines("C#m7  E", "Asus2  G#sus4  G#", "A  E", "A  G#sus4  G#"), 0);
+  const tracker = new ChordTracker(seq.map((s) => s.id));
+  const played = ["C#m7", "E", "Asus2", "G#sus4", "G#", "A", "E"];
+  const audio = concat([silence(sr, 0.4), ...played.map((l) => synth(l, sr, 0.8))]);
+  const trace = follow(audio, sr, vocab, tracker);
+  const labels = seq.map((s) => s.label);
+  // ao tocar Asus2 fica no Asus2 (índice 2), não salta para o A da linha seguinte (índice 5)
+  const atAsus = trace.filter((x) => x.t > 0.4 + 0.8 * 2 + 0.4 && x.t < 0.4 + 0.8 * 3).map((x) => x.pos);
+  assert.ok(atAsus.every((p) => p <= 2), `pulou para ${labels[Math.max(...atAsus)]}`);
+  assert.equal(labels[trace[trace.length - 1].pos], "E", "terminou no E da 3ª linha");
+  assert.equal(trace[trace.length - 1].pos, 6);
+});
+
+test("um acorde rápido fora da ordem não faz pular; só se o som se mantiver", () => {
+  const t = new ChordTracker([0, 1, 2, 3, 2, 4]);
+  const obs = (id) => ({ id, score: 0.9, margin: 0.2 });
+  for (let i = 0; i < 3; i++) t.feed(obs(0));
+  for (let i = 0; i < 3; i++) t.feed(obs(1));
+  assert.equal(t.pos, 1);
+  for (let i = 0; i < 3; i++) t.feed(obs(3));          // 3 está 2 à frente: ainda não pula
+  assert.equal(t.pos, 1);
+  for (let i = 0; i < 4; i++) t.feed(obs(3));          // manteve: agora pula
+  assert.equal(t.pos, 3);
 });
