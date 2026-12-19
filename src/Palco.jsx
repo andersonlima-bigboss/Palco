@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
-import { Play, Pause, ArrowLeft, ChevronLeft, Music2, ListMusic, Plus, Minus, RotateCcw, FileText, Disc3, FolderPlus, Trash2, Check, Download, Upload, Star, Search, Mic, X, Volume2, VolumeX, Youtube, Clock, AlertTriangle, Pencil, ChevronUp, ChevronDown, Square, BarChart3, Radio, Circle, Video, MoreHorizontal, Music, Timer, Link as LinkIcon, Image as ImageIcon, RotateCw, GripVertical, Eye, EyeOff, Share2, Home, Library, Wrench, MicVocal, User } from "lucide-react";
+import { Play, Pause, ArrowLeft, ChevronLeft, Music2, ListMusic, Plus, Minus, RotateCcw, FileText, Disc3, FolderPlus, Trash2, Check, Download, Upload, Star, Search, Mic, X, Volume2, VolumeX, Youtube, Clock, AlertTriangle, Pencil, ChevronUp, ChevronDown, Square, BarChart3, Radio, Circle, Video, MoreHorizontal, Music, Timer, Link as LinkIcon, Image as ImageIcon, RotateCw, GripVertical, Eye, EyeOff, Share2, Users, Cloud, Home, Library, Wrench, MicVocal, User } from "lucide-react";
 import { ChordDiagram, ChordPopover } from "./components/ChordDiagram.jsx";
 import { Metronome } from "./components/Metronome.jsx";
 import { Tuner } from "./components/Tuner.jsx";
@@ -18,6 +18,8 @@ import { SAMPLE } from "./lib/sample.js";
 import { emptyLibrary, migrateLibrary, ensureSongIds, buildSongIndex, dropSongRefs, newSongId } from "./lib/library.js";
 import { STORAGE_KEY, idbAllRecs, idbDeleteRec, idbSaveRec, storageGet, storageSet, storageWorks } from "./lib/storage.js";
 import { C, CSS, FONT_MONO, FONT_UI, K, S } from "./lib/theme.js";
+import { BAND_KEY, ACERVO_NAME, buildAcervo, mergeAcervo, acervoHash, isAcervo, countSongs } from "./lib/band.js";
+import { googleConfigured, savedToken, forgetToken, signIn, whoAmI, ensureFolder, saveJson, fileMeta, readJson, shareWith, listReaders, unshare, pickAcervo } from "./lib/google.js";
 import { USAGE_KEY, MIN_PLAY_SECS, emptyUsage, addTime, addPlay, monthSummary, monthKey, prevMonthKey, fmtHours } from "./lib/usage.js";
 
 /* ================================================================== */
@@ -64,6 +66,14 @@ export default function Palco() {
   const [lastSong, setLastSong] = useState(() => { try { return localStorage.getItem("palco:lastSong") || null; } catch (e) { return null; } });
   const [usage, setUsage] = useState(() => { try { return JSON.parse(localStorage.getItem(USAGE_KEY)) || emptyUsage(); } catch (e) { return emptyUsage(); } });
   useEffect(() => { try { localStorage.setItem(USAGE_KEY, JSON.stringify(usage)); } catch (e) {} }, [usage]);
+  // ---- acervo da banda (Google Drive): dono publica, banda só lê
+  const [band, setBandRaw] = useState(() => { try { return JSON.parse(localStorage.getItem(BAND_KEY)) || {}; } catch (e) { return {}; } });
+  const setBand = (fn) => setBandRaw((b) => { const n = typeof fn === "function" ? fn(b) : fn; try { localStorage.setItem(BAND_KEY, JSON.stringify(n)); } catch (e) {} return n; });
+  const [bandBusy, setBandBusy] = useState("");
+  const [bandErr, setBandErr] = useState("");
+  const [bandMsg, setBandMsg] = useState("");
+  const [readers, setReaders] = useState(null);
+  const [newReader, setNewReader] = useState("");
   const [smart, setSmart] = useState({ on: false, status: "idle", pos: -1, hear: null, error: "" });   // status: idle | starting | listening | error
   const followerRef = useRef(null), levelRef = useRef(null), smartTargetRef = useRef(null), smartHoldRef = useRef(0), smartBackRef = useRef(false);
   const [hideTabs, setHideTabs] = useState(false);                 // ocultar solos/tablaturas (só letra + acordes)
@@ -212,6 +222,79 @@ export default function Palco() {
   }, []);
 
   const commit = useCallback((next) => { const lib = ensureSongIds(next); setLibrary(lib); storageSet(STORAGE_KEY, JSON.stringify(lib)); }, []);
+  // ---- ações do acervo da banda
+  const libRef = useRef(library); libRef.current = library;
+  const bandRun = async (label, fn) => {
+    setBandBusy(label); setBandErr(""); setBandMsg("");
+    try { await fn(); } catch (e) { setBandErr(e && e.message ? e.message : String(e)); } finally { setBandBusy(""); }
+  };
+  const bandToken = async (interactive) => savedToken() || (interactive ? signIn({ hint: band.email }) : null);
+  const publishAcervo = (interactive = true) => bandRun("Publicando…", async () => {
+    const token = await bandToken(interactive); if (!token) return;
+    const lib = libRef.current;
+    const folderId = band.folderId || await ensureFolder(token);
+    const res = await saveJson(token, { fileId: band.fileId, folderId, name: ACERVO_NAME, data: buildAcervo(lib, userName || band.name || "") });
+    setBand((b) => ({ ...b, folderId, fileId: res.id, publishedHash: acervoHash(lib), publishedAt: Date.now() }));
+    setBandMsg("Acervo publicado. A banda recebe na próxima vez que abrir o app.");
+  });
+  const becomeOwner = () => bandRun("Entrando…", async () => {
+    const token = await signIn();
+    const me = await whoAmI(token);
+    const folderId = await ensureFolder(token);
+    const lib = libRef.current;
+    const res = await saveJson(token, { folderId, name: ACERVO_NAME, data: buildAcervo(lib, userName || me.name) });
+    setBand({ role: "owner", email: me.email, name: me.name, folderId, fileId: res.id, publishedHash: acervoHash(lib), publishedAt: Date.now() });
+    if (!userName && me.name) setUserName(me.name.split(" ")[0]);
+    setReaders([]);
+    setBandMsg("Pronto! Agora adicione o e-mail de cada pessoa da banda.");
+  });
+  const loadReaders = () => bandRun("", async () => { const token = savedToken(); if (!token || !band.fileId) return; setReaders(await listReaders(token, band.fileId)); });
+  const addReader = () => bandRun("Compartilhando…", async () => {
+    const email = newReader.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Digite um e-mail válido.");
+    const token = await bandToken(true);
+    await shareWith(token, band.fileId, email);
+    setNewReader(""); setReaders(await listReaders(token, band.fileId));
+    setBandMsg(`${email} recebeu acesso. Mande o link do app para essa pessoa.`);
+  });
+  const removeReader = (perm) => bandRun("Removendo…", async () => {
+    const token = await bandToken(true);
+    await unshare(token, band.fileId, perm.id);
+    setReaders(await listReaders(token, band.fileId));
+  });
+  const applyAcervo = (data) => {
+    if (!isAcervo(data)) throw new Error("Esse arquivo não é um acervo do MyStage. Escolha o mystage-acervo.json.");
+    commit(mergeAcervo(libRef.current, data));
+    return data;
+  };
+  const becomeMember = () => bandRun("Entrando…", async () => {
+    const token = await signIn();
+    const me = await whoAmI(token);
+    const picked = await pickAcervo(token);
+    if (!picked) return;
+    const meta = await fileMeta(token, picked.id);
+    const data = applyAcervo(await readJson(token, picked.id));
+    setBand({ role: "member", email: me.email, name: me.name, fileId: picked.id, fileName: picked.name, ownerName: data.by || "", remoteModified: meta.modifiedTime, syncedAt: Date.now() });
+    if (!userName && me.name) setUserName(me.name.split(" ")[0]);
+    setBandMsg(`Acervo recebido: ${countSongs(data)} músicas.`);
+  });
+  const syncAcervo = (interactive) => bandRun(interactive ? "Atualizando…" : "", async () => {
+    const token = await bandToken(interactive); if (!token) return;
+    const meta = await fileMeta(token, band.fileId);
+    if (meta.modifiedTime !== band.remoteModified) {
+      const data = applyAcervo(await readJson(token, band.fileId));
+      setBand((b) => ({ ...b, ownerName: data.by || b.ownerName, remoteModified: meta.modifiedTime, syncedAt: Date.now() }));
+      if (interactive) setBandMsg(`Acervo atualizado: ${countSongs(data)} músicas.`);
+    } else {
+      setBand((b) => ({ ...b, syncedAt: Date.now() }));
+      if (interactive) setBandMsg("Você já está com a versão mais recente.");
+    }
+  });
+  const leaveBand = () => { forgetToken(); setBand({}); setReaders(null); setBandMsg(""); setBandErr(""); };
+  // quem é da banda: ao abrir o app, atualiza sozinho se o login ainda vale e há internet
+  useEffect(() => {
+    if (band.role === "member" && band.fileId && savedToken() && (typeof navigator === "undefined" || navigator.onLine !== false)) syncAcervo(false);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const isMobileNow = () => window.innerWidth < 760;
 
   const favSet = useMemo(() => new Set(library.favorites || []), [library]);
@@ -1368,6 +1451,8 @@ export default function Palco() {
   /* ----------------------------- ALBUMS ---------------------------- */
   if (view === "albums") {
     const favCount = (library.favorites || []).filter((k) => songIndex.has(k)).length;
+    const pubHash = band.role === "owner" ? acervoHash(library) : "";
+    const fmtAgo = (t) => { const m = Math.round((Date.now() - t) / 60000); if (m < 1) return "agora"; if (m < 60) return `há ${m} min`; const h = Math.round(m / 60); if (h < 24) return `há ${h} h`; return "em " + new Date(t).toLocaleDateString("pt-BR"); };
     const hour = new Date().getHours();
     const greet = hour < 5 ? "Boa noite" : hour < 12 ? "Bom dia" : hour < 18 ? "Boa tarde" : "Boa noite";
     const last = lastSong ? songIndex.get(lastSong) : null;
@@ -1407,7 +1492,13 @@ export default function Palco() {
           <div><p style={S.hello}>{greet}</p><h1 style={S.h1}>{userName ? `Olá, ${userName}` : "Olá!"}</h1></div>
           <button className="ms-lift" style={S.avatar} onClick={() => setProfileOpen(true)} aria-label="Perfil, importar e backup">{userName ? userName.trim()[0].toUpperCase() : <User size={18} strokeWidth={2.2} />}</button>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: C.textDim, marginTop: -6 }}><span style={{ width: 8, height: 8, borderRadius: "50%", background: storageOK ? C.green : C.red }} />{storageOK ? "Salvo neste aparelho" : "Este navegador não está guardando os dados — faça backup"}</div>
+        <button className="palco-btn" onClick={() => setProfileOpen(true)} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: C.textDim, marginTop: -6, background: "none", border: 0, padding: "4px 0", textAlign: "left", fontFamily: FONT_UI, cursor: "pointer", minHeight: 32 }}>
+          <span style={{ width: 8, height: 8, borderRadius: "50%", flexShrink: 0, background: bandErr ? C.red : !storageOK ? C.red : band.role === "owner" && band.publishedHash !== pubHash ? C.amber : C.green }} />
+          {bandBusy ? bandBusy
+            : band.role === "member" ? `Acervo da banda${band.ownerName ? ` (${band.ownerName})` : ""} · atualizado ${band.syncedAt ? fmtAgo(band.syncedAt) : "—"}${savedToken() ? "" : " · toque para atualizar"}`
+            : band.role === "owner" ? (band.publishedHash !== pubHash ? "Há alterações não publicadas para a banda · toque para publicar" : `Publicado para a banda ${fmtAgo(band.publishedAt)}`)
+            : storageOK ? "Salvo neste aparelho" : "Este navegador não está guardando os dados — faça backup"}
+        </button>
 
         {last ? (
           <div style={S.card}>
@@ -1610,7 +1701,47 @@ export default function Palco() {
               <button className="ms-lift" style={S.sheetRow} onClick={triggerImport}><Upload size={18} color={C.amber} /> Restaurar backup</button>
               <button className="ms-lift" style={S.sheetRow} onClick={forceUpdate}><RotateCw size={18} color={C.amber} /> Atualizar app</button>
               {libMsg && <div style={S.libMsg}>{libMsg}</div>}
-              <p style={{ ...S.sub, fontSize: 12 }}>Conta Google e pasta da banda chegam na próxima etapa. Versão {__BUILD__}.</p>
+              <div style={{ ...S.card, background: "rgba(121,183,166,.07)", padding: 14, gap: 10 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}><Users size={17} color={C.teal} /><span style={{ fontWeight: 700 }}>Banda (Google Drive)</span></div>
+                {!googleConfigured() ? (
+                  <p style={{ ...S.sub, margin: 0, fontSize: 12 }}>O login com Google ainda não foi configurado neste app.</p>
+                ) : !band.role ? (
+                  <>
+                    <p style={{ ...S.sub, margin: 0, fontSize: 12 }}>Compartilhe o acervo com a banda pela sua conta Google. Só quem publica edita; a banda só lê. Favoritos, tom e gravações continuam pessoais.</p>
+                    <button className="ms-lift" style={S.sheetRow} disabled={!!bandBusy} onClick={becomeOwner}><Cloud size={18} color={C.amber} /> Sou o dono: publicar meu acervo</button>
+                    <button className="ms-lift" style={S.sheetRow} disabled={!!bandBusy} onClick={becomeMember}><Users size={18} color={C.amber} /> Sou da banda: abrir o acervo</button>
+                  </>
+                ) : band.role === "owner" ? (
+                  <>
+                    <p style={{ ...S.sub, margin: 0, fontSize: 12 }}>Conectado como {band.email}. {band.publishedAt ? `Última publicação ${fmtAgo(band.publishedAt)}.` : ""}</p>
+                    <button className="ms-glow ms-lift" style={S.primary2} disabled={!!bandBusy} onClick={() => publishAcervo(true)}><Upload size={18} /> {band.publishedHash !== pubHash ? "Publicar alterações" : "Publicar de novo"}</button>
+                    <label style={{ ...S.fieldLabel, marginTop: 4 }}>Quem tem acesso</label>
+                    {readers == null ? (
+                      <button className="palco-btn" style={{ ...S.iconGhost, alignSelf: "flex-start" }} onClick={() => (savedToken() ? loadReaders() : bandRun("Entrando…", async () => { await signIn({ hint: band.email }); setReaders(await listReaders(savedToken(), band.fileId)); }))}>Ver lista</button>
+                    ) : readers.length === 0 ? (
+                      <p style={{ ...S.sub, margin: 0, fontSize: 12 }}>Ninguém ainda.</p>
+                    ) : readers.map((r) => (
+                      <div key={r.id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}><span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{r.displayName || r.emailAddress}</span><button className="palco-btn palco-trash" style={S.songActBtn} onClick={() => removeReader(r)} aria-label={`Tirar acesso de ${r.emailAddress}`}><X size={14} /></button></div>
+                    ))}
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <input className="palco-input" style={{ ...S.input, flex: 1, minWidth: 0 }} type="email" value={newReader} onChange={(e) => setNewReader(e.target.value)} placeholder="e-mail de quem é da banda" onKeyDown={(e) => { if (e.key === "Enter") addReader(); }} />
+                      <button className="ms-lift" style={{ ...S.primary2, height: 48, fontSize: 14 }} disabled={!!bandBusy} onClick={addReader}>Dar acesso</button>
+                    </div>
+                    <p style={{ ...S.sub, margin: 0, fontSize: 12 }}>Depois mande para a pessoa o link do app: andersonlima-bigboss.github.io/Palco</p>
+                  </>
+                ) : (
+                  <>
+                    <p style={{ ...S.sub, margin: 0, fontSize: 12 }}>Recebendo o acervo{band.ownerName ? ` de ${band.ownerName}` : ""} como {band.email}. Atualizado {band.syncedAt ? fmtAgo(band.syncedAt) : "—"}.</p>
+                    <button className="ms-glow ms-lift" style={S.primary2} disabled={!!bandBusy} onClick={() => syncAcervo(true)}><RotateCw size={18} /> Atualizar agora</button>
+                    <button className="ms-lift" style={S.sheetRow} disabled={!!bandBusy} onClick={becomeMember}><Users size={18} color={C.amber} /> Escolher outro acervo</button>
+                  </>
+                )}
+                {bandBusy && <p style={{ ...S.sub, margin: 0, fontSize: 12, color: C.amber }}>{bandBusy}</p>}
+                {bandMsg && <div style={S.libMsg}>{bandMsg}</div>}
+                {bandErr && <div style={S.errorBox}>{bandErr}</div>}
+                {band.role && <button className="palco-btn" style={{ ...S.iconGhost, alignSelf: "flex-start" }} onClick={leaveBand}>Sair da conta Google</button>}
+              </div>
+              <p style={{ ...S.sub, fontSize: 12 }}>Versão {__BUILD__}.</p>
             </div>
           </div>
         )}
@@ -1618,6 +1749,7 @@ export default function Palco() {
           <div style={S.tunerOverlay} onClick={() => setAlbumMenu(null)}>
             <div style={{ ...S.pickerCard, display: "flex", flexDirection: "column", gap: 10 }} onClick={(e) => e.stopPropagation()}>
               <div style={S.tunerHead}><span style={S.tunerTitle}>{menuAlbum.name}</span><button className="palco-btn palco-icon" style={S.popClose} onClick={() => setAlbumMenu(null)} aria-label="Fechar"><X size={17} strokeWidth={2.2} /></button></div>
+              {menuAlbum.shared && <p style={{ ...S.sub, margin: 0, fontSize: 13 }}>Álbum do acervo da banda. Mudanças aqui são trocadas pela versão do dono na próxima atualização.</p>}
               <button className="ms-lift" style={S.sheetRow} onClick={() => { setAlbumMenu(null); setCoverUrl(typeof menuAlbum.cover === "string" && !menuAlbum.cover.startsWith("data:") ? menuAlbum.cover : ""); setCoverFor(menuAlbum.id); }}><ImageIcon size={18} color={C.amber} /> Trocar capa</button>
               <button className="ms-lift" style={S.sheetRow} onClick={() => { setAlbumMenu(null); setRename({ kind: "album", albumId: menuAlbum.id, value: menuAlbum.name }); }}><Pencil size={18} color={C.amber} /> Renomear</button>
               <button className="ms-lift" style={{ ...S.sheetRow, color: C.red }} onClick={() => { setAlbumMenu(null); setConfirmAlbumDel({ id: menuAlbum.id, name: menuAlbum.name, count: menuAlbum.songs.length }); }}><Trash2 size={18} /> Apagar álbum</button>

@@ -7,7 +7,7 @@ Visualizador de cifras para tocar ao vivo: biblioteca de álbuns/favoritos/busca
 
 ## Estrutura
 - `src/Palco.jsx` — componente principal `Palco()` (telas, estado, navegação). Ainda é grande; é onde a maior parte da UI vive.
-- `src/lib/` — lógica sem interface: `theme.js` (cores `C`, fontes, CSS e estilos `S`), `library.js` (formato dos dados e migração), `storage.js` (localStorage/IndexedDB), `parser.js` (importação UG/CifraClub/PDF e classificação de linhas), `music.js` (transpor, diagramas, modo jogo), `pitch.js` (afinador), `format.js`, `config.js`, `sample.js`, `usage.js` (estatísticas de uso do mês, só no aparelho).
+- `src/lib/` — lógica sem interface: `theme.js` (cores `C`, fontes, CSS e estilos `S`), `library.js` (formato dos dados e migração), `storage.js` (localStorage/IndexedDB), `parser.js` (importação UG/CifraClub/PDF e classificação de linhas), `music.js` (transpor, diagramas, modo jogo), `pitch.js` (afinador), `format.js`, `config.js`, `sample.js`, `usage.js` (estatísticas de uso do mês, só no aparelho), `band.js` (acervo da banda: montar/juntar), `google.js` (login Google, Drive e Picker; escopo `drive.file`; preencher `GOOGLE` com os dados do projeto MyStage no Google Cloud).
 - `src/components/` — `Tuner`, `Metronome`, `ChordDiagram`/`ChordPopover`, `Wordmark`, `render.jsx` (render de linhas de cifra/karaokê).
 - `tests/` — testes com `node:test` (importador e migração). Exemplos inventados, nunca cifras reais.
 - **Dados (v2):** cada música tem `id` próprio. Favoritos, ajustes (`settings[id]`), setlists (`{ s: id }`) e sessões (`sid`) apontam para o id, não para a posição. Dados v1 (`"albumId:posição"`) migram sozinhos na abertura; a cópia antiga fica em `palco:library:v1-backup`.
