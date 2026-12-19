@@ -6,6 +6,7 @@ import { Tuner } from "./components/Tuner.jsx";
 import { Wordmark } from "./components/Wordmark.jsx";
 import { renderChordLine, renderKaraokeLyric } from "./components/render.jsx";
 import { DEFAULT_SPEED, SPEEDS, snapSpeed } from "./lib/config.js";
+import { keepScreenAwake, pedalAction, isTyping } from "./lib/device.js";
 import { MIN_FIT, MIN_FONT, MIN_SCALE, MAX_SCALE, colsFor, fitFontSize, finalFontSize, widestLine, wrapLines } from "./lib/layout.js";
 import { fmtBytes, fmtDateBR, fmtDur, fmtMMSS, loadYTApi, songDurSec, ytId } from "./lib/format.js";
 import { SHARP, chordDiagram, chordVariations, normalizeTimes, stripTimes } from "./lib/music.js";
@@ -349,6 +350,33 @@ export default function Palco() {
     rafRef.current = requestAnimationFrame(step);
     return () => cancelAnimationFrame(rafRef.current);
   }, [playing, speed]);
+
+  /* palco: tela sempre acesa e teclas de pedal Bluetooth */
+  const inSong = view === "album" && !!selectedSong;
+  const anyModal = !!(tunerOpen || metroOpen || rename || mediasAllOpen || confirmAlbumDel || pickerOpen);
+  // tela acesa enquanto a cifra está aberta, ou durante apresentação/gravação
+  useEffect(() => {
+    if (!inSong && !session && !recOn) return;
+    return keepScreenAwake();
+  }, [inSong, session, recOn]);
+  // pedal: próxima/anterior = rola uma "página"; espaço/enter = liga/pausa a rolagem
+  const pedalRef = useRef(null);
+  pedalRef.current = { inSong, anyModal, mode };
+  useEffect(() => {
+    const onKey = (e) => {
+      const st = pedalRef.current;
+      if (!st.inSong || st.anyModal || st.mode !== "free" || isTyping(e.target)) return;
+      const act = pedalAction(e); if (!act) return;
+      e.preventDefault();
+      if (act === "toggle") { setPlaying((v) => !v); return; }
+      const el = scrollRef.current; if (!el) return;
+      const page = Math.max(120, el.clientHeight * 0.8) * (act === "next" ? 1 : -1);
+      setPlaying(false); accRef.current = 0;
+      el.scrollBy({ top: page, behavior: "smooth" });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   /* navegação */
   const openAlbum = (id) => { setCurrentAlbumId(id); setSelected(isMobileNow() ? null : 0); setView("album"); resetSongState(); };
