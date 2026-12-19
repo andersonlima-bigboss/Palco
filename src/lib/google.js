@@ -9,7 +9,7 @@
 
 export const GOOGLE = {
   clientId: "505329034622-o2k3tpjb9htcu98h1vj7o5jv10u97tqb.apps.googleusercontent.com",
-  apiKey: "",     // chave de API restrita à Google Picker API
+  apiKey: "AIzaSyAGNd8MpGEmzPFzEWeNNuv23ujAiEkZGAg",
   appId: "505329034622",      // número do projeto
 };
 
