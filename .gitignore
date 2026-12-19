@@ -4,3 +4,5 @@ dist/app.js
 # textos de teste com cifras/letras (não redistribuir conteúdo licenciado)
 tools/*.txt
 tools/*.json
+# acervo pessoal de cifras: nunca versionar
+src/defaultLibrary.json
