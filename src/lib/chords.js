@@ -100,6 +100,7 @@ export function chordFamily(token) {
 // com capo o formato dos acordes muda, mas o som é o mesmo da cifra transposta)
 export function buildChordSequence(lines, semis) {
   const vocab = []; const idOf = new Map(); const seq = [];
+  const fams = []; const famOf = new Map();
   for (const ln of lines) {
     if (ln.kind !== "chord" || ln.tab) continue;
     for (const m of ln.text.matchAll(/\S+/g)) {
@@ -108,28 +109,40 @@ export function buildChordSequence(lines, semis) {
       const tok = semis ? transposeToken(raw, semis) : raw;
       const core = tok.replace(/^\(|\)$/g, "");
       const famLabel = chordFamily(core);
-      const tpl = famLabel && chordTemplate(famLabel);
-      if (!tpl) continue;
-      let id = idOf.get(famLabel);
-      if (id == null) { id = vocab.length; idOf.set(famLabel, id); vocab.push({ id, label: famLabel, tpl }); }
-      seq.push({ id, label: core, key: ln.key, col: m.index });
+      const tpl = chordTemplate(core);          // molde COMPLETO (com 7, 9, 11, baixo…): reconhece melhor o som
+      if (!tpl || !famLabel) continue;
+      let fam = famOf.get(famLabel);
+      if (fam == null) { fam = fams.length; famOf.set(famLabel, fam); fams.push(famLabel); }
+      let ex = idOf.get(core);
+      if (ex == null) { ex = vocab.length; idOf.set(core, ex); vocab.push({ id: ex, label: core, tpl, fam }); }
+      const id = fam;                            // o acompanhamento compara por família
+      seq.push({ id, exact: ex, label: core, key: ln.key, col: m.index });
     }
   }
-  return { vocab, seq };
+  return { vocab, seq, fams };
 }
 
 // qual acorde do vocabulário combina mais com o chroma?
 export function classify(chroma, vocab) {
-  let best = -1, bestS = 0, secondS = 0;
+  // nota de cada acorde; a vantagem (margin) é medida contra a melhor FAMÍLIA diferente,
+  // para Asus2 e A (mesma família) não "brigarem" entre si
+  let best = -1, bestS = 0;
+  const famBest = new Map();
+  let nc = 0; for (let i = 0; i < 12; i++) nc += chroma[i] * chroma[i];
+  if (!(nc > 0)) return { id: -1, exact: -1, score: 0, margin: 0 };
   for (const v of vocab) {
-    let dot = 0, nc = 0;
-    for (let i = 0; i < 12; i++) { dot += chroma[i] * v.tpl.w[i]; nc += chroma[i] * chroma[i]; }
-    const s = nc > 0 ? dot / Math.sqrt(nc) : 0;
-    if (s > bestS) { secondS = bestS; bestS = s; best = v.id; }
-    else if (s > secondS) secondS = s;
+    let dot = 0;
+    for (let i = 0; i < 12; i++) dot += chroma[i] * v.tpl.w[i];
+    const sc = dot / Math.sqrt(nc), f = v.fam != null ? v.fam : v.id;
+    if (sc > (famBest.get(f) || 0)) famBest.set(f, sc);
+    if (sc > bestS) { bestS = sc; best = v.id; }
   }
-  return { id: best, score: bestS, margin: bestS - secondS };
+  if (best < 0) return { id: -1, exact: -1, score: 0, margin: 0 };
+  const bf = vocab[best].fam != null ? vocab[best].fam : best;
+  let second = 0; for (const [f, sc] of famBest) if (f !== bf && sc > second) second = sc;
+  return { id: bf, exact: best, score: bestS, margin: bestS - second };
 }
+
 
 /* ------------------------------ tracker ----------------------------- */
 export const TRACKER_DEFAULTS = {
@@ -156,16 +169,32 @@ export class ChordTracker {
     if (!ok) { this.cand = null; this.streak = 0; return { pos: this.pos, moved: false, confirmed: null }; }
     if (obs.id === this.cand) this.streak++; else { this.cand = obs.id; this.streak = 1; }
     let moved = false;
-    if (this.streak === o.confirmFrames) { this.lastConfirmed = obs.id; moved = this._advance(obs.id, false); }
+    if (this.streak === o.confirmFrames) { this.lastConfirmed = obs.id; moved = this._advance(obs.id, false, obs.exact); }
     else if (this.streak === o.confirmFrames + o.skipFrames) moved = this._advance(obs.id, true);
+    else if (this.streak === o.confirmFrames + 2 * o.skipFrames) moved = this._refind(obs.id);
     else return { pos: this.pos, moved: false, confirmed: null };
     return { pos: this.pos, moved, confirmed: obs.id };
   }
+  // acorde fora da ordem mantido por mais de ~1 s: a pessoa está em outro ponto → vai para a ocorrência mais próxima
+  _refind(id) {
+    const { seq, o } = this;
+    if (this.pos >= 0 && seq[this.pos] === id) return false;
+    for (let j = this.pos + 1; j <= Math.min(seq.length - 1, this.pos + o.wideLookahead); j++) if (seq[j] === id) { this.pos = j; this.recent = []; return true; }
+    return false;
+  }
   // far=false: só aceita o PRÓXIMO acorde esperado (ou a largada).
   // far=true: o som se manteve; aceita pular até "lookahead" acordes.
-  _advance(id, far) {
+  _advance(id, far, exact) {
     const { seq, o } = this;
-    if (this.pos >= 0 && seq[this.pos] === id) { this.recent = []; return false; }
+    if (this.pos >= 0 && seq[this.pos] === id) {
+      // mesma família (G#sus4 → G# → G#7): anda dentro do grupo se o molde EXATO for de um acorde adiante
+      this.recent = [];
+      const ex = this.exact;
+      if (ex && exact != null && exact >= 0 && ex[this.pos] !== exact) {
+        for (let j = this.pos + 1; j < seq.length && seq[j] === id; j++) if (ex[j] === exact) { this.pos = j; return true; }
+      }
+      return false;
+    }
     if (this.pos < 0) {
       for (let j = 0; j <= Math.min(seq.length - 1, o.startLookahead); j++) if (seq[j] === id) { this.pos = j; this.recent = []; return true; }
       return false;
@@ -174,11 +203,9 @@ export class ChordTracker {
     let nx = this.pos + 1;
     while (nx < seq.length && seq[nx] === seq[this.pos]) nx++;
     if (nx < seq.length && seq[nx] === id) { this.pos = nx; this.recent = []; return true; }
-    if (far) {
-      for (let j = nx + 1; j <= Math.min(seq.length - 1, this.pos + o.lookahead); j++) if (seq[j] === id) { this.pos = j; this.recent = []; return true; }
-      return false;
-    }
-    // não era o esperado: guarda e tenta reencontrar por dois acordes seguidos
+    if (!far) return false;                  // enfeite rápido: não mexe em nada
+    for (let j = nx + 1; j <= Math.min(seq.length - 1, this.pos + o.lookahead); j++) if (seq[j] === id) { this.pos = j; this.recent = []; return true; }
+    // não estava perto: guarda (só acordes mantidos) e tenta reencontrar por dois seguidos
     this.recent.push(id); if (this.recent.length > 3) this.recent.shift();
     const n = this.recent.length;
     if (n >= 2) {

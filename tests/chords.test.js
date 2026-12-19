@@ -52,7 +52,7 @@ test("cada acorde do vocabulário é reconhecido (44,1 kHz e 48 kHz)", () => {
       const a = synth(v.label, sr, 0.5);
       const { chroma } = chromaFromSignal(a.subarray(Math.round(0.1 * sr), Math.round(0.1 * sr) + ANALYSIS_WINDOW), sr);
       const r = classify(chroma, vocab);
-      if (r.id === v.id) ok++; else wrong.push(`${v.label}→${vocab[r.id] && vocab[r.id].label}`);
+      if (r.exact === v.id) ok++; else wrong.push(`${v.label}→${vocab[r.exact] && vocab[r.exact].label}`);
     }
     assert.ok(ok >= vocab.length - 1, `${sr} Hz: acertou ${ok}/${vocab.length}; erros: ${wrong.join(", ")}`);
   }
@@ -135,7 +135,7 @@ test("buildChordSequence ignora tablatura e texto, e conta acordes repetidos", (
   ];
   const { vocab, seq } = buildChordSequence(ls, 0);
   assert.deepEqual(seq.map((s) => s.label), ["C", "G", "Am", "F", "C/E", "G7"]);
-  assert.equal(vocab.length, 4);   // C/E conta como C e G7 como G (mesma família)
+  assert.equal(vocab.length, 6);
 });
 
 test("família do acorde: sus, 7, 9 e baixo invertido viram o mesmo acorde", async () => {

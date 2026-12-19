@@ -23,6 +23,7 @@ export async function startFollower({ vocab, seq, startPos = -1, onPos, onHear, 
     const buf = new Float32Array(an.fftSize);
     let V = vocab;
     const tracker = new ChordTracker(seq.map((s) => s.id));
+    tracker.exact = seq.map((s) => s.exact);
     tracker.jump(startPos);
     let floor = 0.004, lastHear = undefined;
     timer = setInterval(() => {
@@ -34,7 +35,7 @@ export async function startFollower({ vocab, seq, startPos = -1, onPos, onHear, 
       const obs = rms >= gate && V.length ? classify(chroma, V) : null;
       const r = tracker.feed(obs);
       if (onLevel) onLevel(rms, gate);
-      const hear = obs && obs.score >= tracker.o.minScore && obs.margin >= tracker.o.minMargin ? V[obs.id].label : null;
+      const hear = obs && obs.exact >= 0 && obs.score >= tracker.o.minScore && obs.margin >= tracker.o.minMargin ? V[obs.exact].label : null;
       if (onHear && hear !== lastHear) { lastHear = hear; onHear(hear); }
       if (r.moved && onPos) onPos(r.pos);
     }, TICK_MS);
@@ -47,7 +48,7 @@ export async function startFollower({ vocab, seq, startPos = -1, onPos, onHear, 
         releaseMic();
       },
       jump(pos) { tracker.jump(pos); },
-      update(next) { V = next.vocab; tracker.seq = next.seq.map((s) => s.id); },
+      update(next) { V = next.vocab; tracker.seq = next.seq.map((s) => s.id); tracker.exact = next.seq.map((s) => s.exact); },
       get pos() { return tracker.pos; },
     };
   } catch (e) {

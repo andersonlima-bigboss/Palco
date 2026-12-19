@@ -2061,7 +2061,7 @@ export default function Palco() {
                           <button className="palco-btn palco-icon" style={S.resetBtn} onClick={smartReset} title="Voltar ao início da música"><RotateCcw size={18} strokeWidth={2.2} /></button>
                         </div>
                         {chordSeq.seq.length > 0 && (
-                          <div style={S.chordStrip}>
+                          <div style={S.chordStrip} data-pos={smart.pos}>
                             {chordSeq.seq.slice(Math.max(0, smart.pos), Math.max(0, smart.pos) + 6).map((c, i) => (
                               <span key={Math.max(0, smart.pos) + i} style={i === 0 && smart.pos >= 0 ? S.chordChipOn : S.chordChip}>{c.label}</span>
                             ))}
