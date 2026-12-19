@@ -133,10 +133,11 @@ export async function pickAcervo(token) {
   await loadScript("https://apis.google.com/js/api.js");
   await new Promise((res) => gapi.load("picker", res));
   return new Promise((resolve) => {
-    const view = new google.picker.DocsView(google.picker.ViewId.DOCS).setMimeTypes("application/json").setIncludeFolders(true).setMode(google.picker.DocsViewMode.LIST).setQuery("mystage-acervo");
-    const shared = new google.picker.DocsView(google.picker.ViewId.DOCS).setMimeTypes("application/json").setOwnedByMe(false);
+    // integrante: abre direto nos arquivos compartilhados com ele (sem busca, que escondia o arquivo)
+    const shared = new google.picker.DocsView(google.picker.ViewId.DOCS).setMimeTypes("application/json").setOwnedByMe(false).setMode(google.picker.DocsViewMode.LIST);
+    const mine = new google.picker.DocsView(google.picker.ViewId.DOCS).setMimeTypes("application/json").setIncludeFolders(true).setMode(google.picker.DocsViewMode.LIST);
     const picker = new google.picker.PickerBuilder()
-      .addView(view).addView(shared)
+      .addView(shared).addView(mine)
       .setOAuthToken(token).setDeveloperKey(GOOGLE.apiKey).setAppId(GOOGLE.appId)
       .setLocale("pt-BR").setTitle("Escolha o acervo da banda (mystage-acervo.json)")
       .setCallback((d) => {
