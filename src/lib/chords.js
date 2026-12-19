@@ -1,0 +1,168 @@
+/* ------------------------------------------------------------------ */
+/*  Reconhecimento de acordes e acompanhamento da cifra                */
+/*                                                                     */
+/*  1. chromaFromSignal: áudio → perfil das 12 notas (chroma)          */
+/*  2. buildVocab / classify: compara o chroma só com os acordes DA    */
+/*     MÚSICA (poucos candidatos = muito mais acerto)                  */
+/*  3. ChordTracker: acompanha em que acorde da cifra a pessoa está.   */
+/*     Só anda para frente, espera na introdução e, se não entender o  */
+/*     que ouve, FICA PARADO em vez de disparar.                       */
+/* ------------------------------------------------------------------ */
+import { NOTE_TO_I, parseChord, transposeToken } from "./music.js";
+import { CHORD_RE } from "./parser.js";
+import { magnitudeSpectrum } from "./fft.js";
+
+export const ANALYSIS_WINDOW = 8192;   // amostras analisadas por quadro
+export const ANALYSIS_FFT = 16384;     // com zeros até aqui (grade de frequência mais fina)
+const F_LOW = 70, F_HIGH = 2200;
+
+/* ------------------------------ chroma ------------------------------ */
+// `samples` = últimas amostras do microfone (Float32Array, -1..1)
+export function chromaFromSignal(samples, sampleRate) {
+  const win = Math.min(ANALYSIS_WINDOW, samples.length);
+  let sum2 = 0;
+  for (let i = samples.length - win; i < samples.length; i++) sum2 += samples[i] * samples[i];
+  const rms = Math.sqrt(sum2 / Math.max(1, win));
+  const chroma = new Float64Array(12);
+  if (rms < 1e-5) return { chroma, rms, energy: 0 };
+  const N = ANALYSIS_FFT;
+  const mag = magnitudeSpectrum(samples, win, N);
+  const hz = sampleRate / N;
+  const kLo = Math.max(2, Math.ceil(F_LOW / hz)), kHi = Math.min(mag.length - 2, Math.floor(F_HIGH / hz));
+  let maxMag = 0;
+  for (let k = kLo; k <= kHi; k++) if (mag[k] > maxMag) maxMag = mag[k];
+  if (maxMag <= 0) return { chroma, rms, energy: 0 };
+  const floor = maxMag * 0.04;                       // ignora o chiado
+  for (let k = kLo; k <= kHi; k++) {
+    const b = mag[k];
+    if (b < floor || b <= mag[k - 1] || b < mag[k + 1]) continue;   // só picos
+    const a = mag[k - 1], c = mag[k + 1];
+    const den = a - 2 * b + c;
+    const delta = den !== 0 ? 0.5 * (a - c) / den : 0;               // interpolação parabólica
+    const f = (k + delta) * hz;
+    const midi = 69 + 12 * Math.log2(f / 440);
+    const near = Math.round(midi), dev = Math.abs(midi - near);
+    if (dev > 0.4) continue;                                         // entre duas notas: ignora
+    const pc = ((near % 12) + 12) % 12;
+    const fw = f < 1400 ? 1 : 1400 / f;
+    chroma[pc] += Math.sqrt(b) * (1 - dev * 1.6) * fw;               // raiz: harmônicos pesam menos
+  }
+  let tot = 0; for (let i = 0; i < 12; i++) tot += chroma[i];
+  if (tot > 0) for (let i = 0; i < 12; i++) chroma[i] /= tot;
+  return { chroma, rms, energy: tot };
+}
+
+/* ------------------------------ acordes ----------------------------- */
+// notas (com peso) que formam o acorde `token`; null se não for um acorde
+export function chordTemplate(token) {
+  const p = parseChord(token);
+  if (!p) return null;
+  const root = NOTE_TO_I[p.root];
+  if (root == null) return null;
+  const s = p.suffix || "";
+  const w = new Float64Array(12);
+  const add = (iv, wt) => { const pc = (root + iv) % 12; w[pc] = Math.max(w[pc], wt); };
+  let third = 4, fifth = 7;
+  if (/^(dim|°|º)/.test(s)) { third = 3; fifth = 6; }
+  else if (/^(aug|\+)/.test(s)) { third = 4; fifth = 8; }
+  else if (/^(m|min)(?!aj)/.test(s)) third = 3;
+  else if (/^sus2/.test(s)) third = 2;
+  else if (/^sus/.test(s)) third = 5;
+  add(0, 1.2); add(third, 1.0); add(fifth, 0.9);
+  if (/^(maj7|7M|M7|maj9|M9)/.test(s) || /^m(aj|7M)/.test(s)) add(11, 0.6);
+  else if (/dim7/.test(s)) add(9, 0.6);
+  else if (/7|9|11|13/.test(s)) add(10, 0.6);
+  if (/9/.test(s)) add(2, 0.4);
+  if (/add11|11/.test(s)) add(5, 0.3);
+  if (/6|13/.test(s)) add(9, 0.4);
+  if (/add9/.test(s)) add(2, 0.4);
+  if (p.bass && NOTE_TO_I[p.bass] != null) { const b = NOTE_TO_I[p.bass]; w[b] = Math.max(w[b], 0.8); }
+  let n = 0; for (let i = 0; i < 12; i++) n += w[i] * w[i];
+  n = Math.sqrt(n);
+  for (let i = 0; i < 12; i++) w[i] /= n;
+  return { root, w };
+}
+
+// extrai a sequência de acordes das linhas da cifra e o vocabulário (acordes distintos)
+// lines: [{ key, kind, text, tab }]; semis: transposição do SOM (não conta o capotraste:
+// com capo o formato dos acordes muda, mas o som é o mesmo da cifra transposta)
+export function buildChordSequence(lines, semis) {
+  const vocab = []; const idOf = new Map(); const seq = [];
+  for (const ln of lines) {
+    if (ln.kind !== "chord" || ln.tab) continue;
+    for (const m of ln.text.matchAll(/\S+/g)) {
+      const raw = m[0];
+      if (!CHORD_RE.test(raw)) continue;
+      const tok = semis ? transposeToken(raw, semis) : raw;
+      const core = tok.replace(/^\(|\)$/g, "");
+      const tpl = chordTemplate(core);
+      if (!tpl) continue;
+      let id = idOf.get(core);
+      if (id == null) { id = vocab.length; idOf.set(core, id); vocab.push({ id, label: core, tpl }); }
+      seq.push({ id, label: core, key: ln.key, col: m.index });
+    }
+  }
+  return { vocab, seq };
+}
+
+// qual acorde do vocabulário combina mais com o chroma?
+export function classify(chroma, vocab) {
+  let best = -1, bestS = 0, secondS = 0;
+  for (const v of vocab) {
+    let dot = 0, nc = 0;
+    for (let i = 0; i < 12; i++) { dot += chroma[i] * v.tpl.w[i]; nc += chroma[i] * chroma[i]; }
+    const s = nc > 0 ? dot / Math.sqrt(nc) : 0;
+    if (s > bestS) { secondS = bestS; bestS = s; best = v.id; }
+    else if (s > secondS) secondS = s;
+  }
+  return { id: best, score: bestS, margin: bestS - secondS };
+}
+
+/* ------------------------------ tracker ----------------------------- */
+export const TRACKER_DEFAULTS = {
+  confirmFrames: 3,     // quadros seguidos com o mesmo acorde para valer
+  minScore: 0.70,       // semelhança mínima com o acorde
+  minMargin: 0.03,      // vantagem mínima sobre o 2º colocado
+  lookahead: 4,         // quantos acordes à frente aceita sem pensar
+  startLookahead: 10,   // na largada, aceita começar até aqui
+  wideLookahead: 24,    // para reencontrar o ponto depois de se perder
+};
+
+export class ChordTracker {
+  constructor(seqIds, opts = {}) {
+    this.seq = seqIds; this.o = { ...TRACKER_DEFAULTS, ...opts };
+    this.reset(-1);
+  }
+  reset(pos = -1) { this.pos = pos; this.cand = null; this.streak = 0; this.recent = []; this.lastConfirmed = null; }
+  jump(pos) { this.reset(Math.max(-1, Math.min(this.seq.length - 1, pos))); }
+  // obs = { id, score, margin } | null (silêncio / sem certeza). Devolve { pos, moved, confirmed }
+  feed(obs) {
+    const o = this.o;
+    const ok = obs && obs.id >= 0 && obs.score >= o.minScore && obs.margin >= o.minMargin;
+    if (!ok) { this.cand = null; this.streak = 0; return { pos: this.pos, moved: false, confirmed: null }; }
+    if (obs.id === this.cand) this.streak++; else { this.cand = obs.id; this.streak = 1; }
+    if (this.streak !== o.confirmFrames) return { pos: this.pos, moved: false, confirmed: null };
+    // acorde confirmado
+    this.lastConfirmed = obs.id;
+    const moved = this._advance(obs.id);
+    return { pos: this.pos, moved, confirmed: obs.id };
+  }
+  _advance(id) {
+    const { seq, o } = this;
+    if (this.pos >= 0 && seq[this.pos] === id) { this.recent = []; return false; }
+    const look = this.pos < 0 ? o.startLookahead : o.lookahead;
+    for (let j = this.pos + 1; j <= Math.min(seq.length - 1, this.pos + look); j++) {
+      if (seq[j] === id) { this.pos = j; this.recent = []; return true; }
+    }
+    // não achou perto: guarda e tenta reencontrar por dois acordes seguidos
+    this.recent.push(id); if (this.recent.length > 3) this.recent.shift();
+    const n = this.recent.length;
+    if (n >= 2) {
+      const a = this.recent[n - 2], b = this.recent[n - 1];
+      for (let j = this.pos + 1; j <= Math.min(seq.length - 1, this.pos + o.wideLookahead); j++) {
+        if (j >= 1 && seq[j] === b && seq[j - 1] === a) { this.pos = j; this.recent = []; return true; }
+      }
+    }
+    return false;
+  }
+}

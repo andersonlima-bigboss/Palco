@@ -88,12 +88,12 @@ export function wrapLines(lines, cols) {
     if (isPair) {
       const parts = wrapPair(ln.text, nxt.text, cols);
       parts.forEach((p, n) => {
-        if (p.chord.trim()) out.push({ ...ln, key: n ? `${ln.key}.${n}` : ln.key, text: p.chord, raw: p.chord });
-        out.push({ ...nxt, key: n ? `${nxt.key}.${n}` : nxt.key, text: p.lyric, raw: p.lyric });
+        if (p.chord.trim()) out.push({ ...ln, ok: ln.key, key: n ? `${ln.key}.${n}` : ln.key, text: p.chord, raw: p.chord });
+        out.push({ ...nxt, ok: nxt.key, key: n ? `${nxt.key}.${n}` : nxt.key, text: p.lyric, raw: p.lyric });
       });
       i++;
     } else {
-      wrapText(ln.text, cols).forEach((t, n) => out.push({ ...ln, key: n ? `${ln.key}.${n}` : ln.key, text: t, raw: t }));
+      wrapText(ln.text, cols).forEach((t, n) => out.push({ ...ln, ok: ln.key, key: n ? `${ln.key}.${n}` : ln.key, text: t, raw: t }));
     }
   }
   return out;

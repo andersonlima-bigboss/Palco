@@ -6,6 +6,9 @@ import { Tuner } from "./components/Tuner.jsx";
 import { Wordmark } from "./components/Wordmark.jsx";
 import { renderChordLine, renderKaraokeLyric } from "./components/render.jsx";
 import { DEFAULT_SPEED, SPEEDS, snapSpeed } from "./lib/config.js";
+import { buildChordSequence } from "./lib/chords.js";
+import { startFollower } from "./lib/follow.js";
+import { micSupported } from "./lib/mic.js";
 import { keepScreenAwake, pedalAction, isTyping } from "./lib/device.js";
 import { MIN_FIT, MIN_FONT, MIN_SCALE, MAX_SCALE, colsFor, fitFontSize, finalFontSize, widestLine, wrapLines } from "./lib/layout.js";
 import { fmtBytes, fmtDateBR, fmtDur, fmtMMSS, loadYTApi, songDurSec, ytId } from "./lib/format.js";
@@ -47,6 +50,11 @@ export default function Palco() {
   // ajuste fino do tamanho da letra, em cima do tamanho automático (1 = 100%); vale para todo o app
   const [fontScale, setFontScale] = useState(() => { try { const v = Number(localStorage.getItem("palco:fontScale")); return v >= MIN_SCALE && v <= MAX_SCALE ? v : 1; } catch (e) { return 1; } });
   useEffect(() => { try { localStorage.setItem("palco:fontScale", String(fontScale)); } catch (e) {} }, [fontScale]);
+  // rolagem: "std" = velocidade fixa; "smart" = ouve o microfone e acompanha os acordes
+  const [scrollMode, setScrollMode] = useState(() => { try { return localStorage.getItem("palco:scrollMode") === "smart" ? "smart" : "std"; } catch (e) { return "std"; } });
+  useEffect(() => { try { localStorage.setItem("palco:scrollMode", scrollMode); } catch (e) {} }, [scrollMode]);
+  const [smart, setSmart] = useState({ on: false, status: "idle", pos: -1, hear: null, error: "" });   // status: idle | starting | listening | error
+  const followerRef = useRef(null), levelRef = useRef(null), smartTargetRef = useRef(null), smartHoldRef = useRef(0), smartBackRef = useRef(false);
   const [hideTabs, setHideTabs] = useState(false);                 // ocultar solos/tablaturas (só letra + acordes)
   const [simplify, setSimplify] = useState(false);                 // simplificar acordes (tríades básicas)
   const [chordRoot, setChordRoot] = useState("C");                 // biblioteca de acordes: tônica
@@ -263,6 +271,7 @@ export default function Palco() {
     setCapo(st.capo || 0);
     setSpeed(snapSpeed(st.speed));
     setPlaying(false); accRef.current = 0; setPopovers([]);
+    stopSmart(); setSmart((m) => ({ ...m, pos: -1, error: "" }));
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selKey]);
@@ -313,9 +322,82 @@ export default function Palco() {
   const effFs = finalFontSize(fitFs, fontScale);
   const cols = colsFor(innerW, effFs);
   const displayLines = useMemo(() => (wrapOn && innerW ? wrapLines(shownLines, cols) : shownLines), [wrapOn, innerW, shownLines, cols]);
+  // ---- rolagem inteligente ----
+  // som esperado = cifra transposta (o capotraste muda só o formato dos acordes, não o som)
+  const chordSeq = useMemo(() => buildChordSequence(renderedLines, transpose), [renderedLines, transpose]);
+  const smartKey = smart.on && smart.pos >= 0 && chordSeq.seq[smart.pos] ? chordSeq.seq[smart.pos].key : null;
+  useEffect(() => { if (followerRef.current) followerRef.current.update(chordSeq); }, [chordSeq]);
+  const stopSmart = () => {
+    if (followerRef.current) { followerRef.current.stop(); followerRef.current = null; }
+    smartTargetRef.current = null;
+    setSmart((m) => ({ ...m, on: false, status: "idle", hear: null }));
+    if (levelRef.current) levelRef.current.style.width = "0%";
+  };
+  const startSmart = async () => {
+    if (followerRef.current || smart.status === "starting") return;
+    if (!micSupported()) { setSmart((m) => ({ ...m, status: "error", error: "Este navegador não permite usar o microfone." })); return; }
+    if (!chordSeq.seq.length) { setSmart((m) => ({ ...m, status: "error", error: "Esta música não tem acordes para acompanhar." })); return; }
+    setPlaying(false);
+    setSmart({ on: false, status: "starting", pos: -1, hear: null, error: "" });
+    try {
+      const f = await startFollower({
+        vocab: chordSeq.vocab, seq: chordSeq.seq, startPos: -1,
+        onPos: (pos) => setSmart((m) => ({ ...m, pos })),
+        onHear: (hear) => setSmart((m) => ({ ...m, hear })),
+        onLevel: (rms, gate) => { if (levelRef.current) levelRef.current.style.width = Math.min(100, (rms / Math.max(gate * 4, 0.04)) * 100) + "%"; },
+      });
+      followerRef.current = f;
+      setSmart({ on: true, status: "listening", pos: -1, hear: null, error: "" });
+    } catch (e) {
+      setSmart({ on: false, status: "error", pos: -1, hear: null, error: "Microfone bloqueado — precisa de https e da permissão do navegador." });
+    }
+  };
+  // toque numa linha = "estou aqui": reposiciona (pode voltar atrás)
+  const smartJumpToLine = (ln) => {
+    if (!smart.on || !followerRef.current) return;
+    const L = ln.ok != null ? ln.ok : ln.key;
+    const from = ln.kind === "chord" ? L : L - 1;
+    const idx = chordSeq.seq.findIndex((c) => c.key >= from);
+    if (idx < 0) return;
+    followerRef.current.jump(idx); smartBackRef.current = true; smartHoldRef.current = 0;
+    setSmart((m) => ({ ...m, pos: idx }));
+  };
+  const smartReset = () => {
+    if (followerRef.current) followerRef.current.jump(-1);
+    smartBackRef.current = true; smartHoldRef.current = 0; smartTargetRef.current = 0;
+    setSmart((m) => ({ ...m, pos: -1 }));
+  };
+  // alvo da rolagem: a linha do acorde atual fica a ~30% da altura da tela
+  useEffect(() => {
+    if (!smart.on || smart.pos < 0) return;
+    const el = scrollRef.current, it = chordSeq.seq[smart.pos];
+    if (!el || !it) return;
+    const node = el.querySelector(`[data-lk="${it.key}"]`);
+    if (!node) return;
+    const y = node.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+    smartTargetRef.current = Math.max(0, y - el.clientHeight * 0.3);
+  }, [smart.on, smart.pos, chordSeq, effFs, cols, displayLines]);
+  useEffect(() => {
+    if (!smart.on) return;
+    let raf = 0;
+    const tick = () => {
+      const el = scrollRef.current, t = smartTargetRef.current;
+      if (el && t != null && performance.now() > smartHoldRef.current) {
+        const cur = el.scrollTop, d = t - cur;
+        if (d > 1) el.scrollTop = cur + Math.max(1, d * 0.1);                    // só avança
+        else if (d < -1 && smartBackRef.current) el.scrollTop = cur + Math.min(-1, d * 0.2);   // volta só após toque/reinício
+        else if (Math.abs(d) <= 1) smartBackRef.current = false;
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [smart.on]);
+  useEffect(() => () => { if (followerRef.current) { followerRef.current.stop(); followerRef.current = null; } }, []);
+
   // pinça (2 dedos) na cifra -> muda o tamanho da fonte
   const pinchDist = (m) => { const p = [...m.values()]; return Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y); };
-  const onCifraDown = (e) => { cifraPtrs.current.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (cifraPtrs.current.size === 2) cifraPinch.current = { d0: pinchDist(cifraPtrs.current), s0: fontScale }; };
+  const onCifraDown = (e) => { smartHoldRef.current = performance.now() + 2500; cifraPtrs.current.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (cifraPtrs.current.size === 2) cifraPinch.current = { d0: pinchDist(cifraPtrs.current), s0: fontScale }; };
   const onCifraMove = (e) => {
     if (!cifraPtrs.current.has(e.pointerId)) return;
     cifraPtrs.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -1613,12 +1695,16 @@ export default function Palco() {
                         let activeKey = null;
                         if (kON) { for (const w of karSync.flat) { if (w.t <= kar.time) activeKey = w.li + ":" + w.wi; else break; } }
                         const setRef = (li) => (el) => { lineEls.current[li] = el; };
+                        const smartOnLines = smart.on && wrapOn;
                         return displayLines.map((ln) => {
+                          const lk = ln.ok != null ? ln.ok : ln.key;
+                          const hl = smartKey != null && lk === smartKey ? S.smartLine : null;
+                          const lineProps = smartOnLines ? { "data-lk": lk, onClick: () => smartJumpToLine(ln) } : { "data-lk": lk };
                           if (ln.kind === "blank") return <div key={ln.key} ref={kON ? setRef(ln.key) : undefined} style={{ height: effFs * 0.7 }} />;
-                          if (ln.kind === "section") return <div key={ln.key} ref={kON ? setRef(ln.key) : undefined} style={{ color: C.teal, fontWeight: 600, whiteSpace: "pre" }}>{ln.text}</div>;
-                          if (ln.kind === "chord") return <div key={ln.key} ref={kON ? setRef(ln.key) : undefined} style={{ color: C.amber, fontWeight: 700, whiteSpace: "pre", ...(ln.tab ? S.tabLine : null) }}>{renderChordLine(ln.text, displayShift, onChordTap, simplify)}</div>;
+                          if (ln.kind === "section") return <div key={ln.key} {...lineProps} ref={kON ? setRef(ln.key) : undefined} style={{ color: C.teal, fontWeight: 600, whiteSpace: "pre" }}>{ln.text}</div>;
+                          if (ln.kind === "chord") return <div key={ln.key} {...lineProps} ref={kON ? setRef(ln.key) : undefined} style={{ color: C.amber, fontWeight: 700, whiteSpace: "pre", ...(ln.tab ? S.tabLine : null), ...hl }}>{renderChordLine(ln.text, displayShift, onChordTap, simplify)}</div>;
                           if (kON && karSync.wordsByLine[ln.key]) return <div key={ln.key} ref={setRef(ln.key)} style={{ whiteSpace: "pre" }}>{renderKaraokeLyric(ln.text, karSync.wordsByLine[ln.key], kar.time, ln.key, activeKey)}</div>;
-                          return <div key={ln.key} ref={kON ? setRef(ln.key) : undefined} style={{ color: C.text, whiteSpace: "pre", ...(ln.tab ? S.tabLine : null) }}>{ln.text || " "}</div>;
+                          return <div key={ln.key} {...lineProps} ref={kON ? setRef(ln.key) : undefined} style={{ color: C.text, whiteSpace: "pre", ...(ln.tab ? S.tabLine : null) }}>{ln.text || " "}</div>;
                         });
                       })()}
                       <div style={{ height: 160 }} />
@@ -1630,6 +1716,35 @@ export default function Palco() {
 
                 {mode === "free" ? (
                   <div style={S.transportZone}>
+                    <div style={S.scrollSeg}>
+                      <button className="palco-btn" style={scrollMode === "std" ? S.segActive : S.seg} onClick={() => { if (scrollMode !== "std") { stopSmart(); setScrollMode("std"); } }}>Padrão</button>
+                      <button className="palco-btn" style={scrollMode === "smart" ? S.segActive : S.seg} onClick={() => { if (scrollMode !== "smart") { setPlaying(false); setScrollMode("smart"); } }}><Mic size={12} strokeWidth={2.4} style={{ marginRight: 4, verticalAlign: "-1px" }} />Inteligente</button>
+                    </div>
+                    {scrollMode === "smart" ? (
+                      <div style={S.smartPanel}>
+                        <div style={S.smartTop}>
+                          <button className="palco-btn palco-play" style={{ ...S.playBtn, background: smart.on ? C.amber : C.surface2, color: smart.on ? "#1a140a" : C.amber, borderColor: smart.on ? C.amber : C.border }} onClick={smart.on ? stopSmart : startSmart} title={smart.on ? "Parar de ouvir" : "Começar a ouvir"}>{smart.on ? <Square size={20} strokeWidth={2.4} fill="#1a140a" /> : <Mic size={22} strokeWidth={2.2} />}</button>
+                          <div style={S.smartInfo}>
+                            <div style={S.smartStatus}>
+                              {smart.status === "starting" ? "Abrindo o microfone…"
+                                : smart.status === "error" ? smart.error
+                                : !smart.on ? "Toque no microfone e comece a tocar. A tela espera a introdução."
+                                : smart.pos < 0 ? "Ouvindo… toque o primeiro acorde"
+                                : smart.hear ? <span>Ouvindo <strong style={{ color: C.amber }}>{smart.hear}</strong></span> : "Ouvindo…"}
+                            </div>
+                            <div style={S.levelTrack}><div ref={levelRef} style={S.levelBar} /></div>
+                          </div>
+                          <button className="palco-btn palco-icon" style={S.resetBtn} onClick={smartReset} title="Voltar ao início da música"><RotateCcw size={18} strokeWidth={2.2} /></button>
+                        </div>
+                        {chordSeq.seq.length > 0 && (
+                          <div style={S.chordStrip}>
+                            {chordSeq.seq.slice(Math.max(0, smart.pos), Math.max(0, smart.pos) + 6).map((c, i) => (
+                              <span key={Math.max(0, smart.pos) + i} style={i === 0 && smart.pos >= 0 ? S.chordChipOn : S.chordChip}>{c.label}</span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
                     <div style={S.transport}>
                       <button className="palco-btn palco-play" style={{ ...S.playBtn, background: playing ? C.amber : C.surface2, color: playing ? "#1a140a" : C.amber, borderColor: playing ? C.amber : C.border }} onClick={() => setPlaying((p) => !p)} title={playing ? "Pausar" : "Tocar"}>{playing ? <Pause size={22} strokeWidth={2.4} fill="#1a140a" /> : <Play size={22} strokeWidth={2.2} fill={C.amber} style={{ marginLeft: 2 }} />}</button>
                       <div style={S.speedBlock}>
@@ -1639,6 +1754,7 @@ export default function Palco() {
                       </div>
                       <button className="palco-btn palco-icon" style={S.resetBtn} onClick={resetScroll} title="Voltar ao início"><RotateCcw size={18} strokeWidth={2.2} /></button>
                     </div>
+                    )}
                   </div>
                 ) : mode === "karaoke" ? (
                   <div style={S.transportZone}>
