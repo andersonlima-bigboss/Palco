@@ -586,10 +586,13 @@ export default function Palco() {
   }, []);
 
   /* navegação */
-  const openAlbum = (id) => { setCurrentAlbumId(id); setSelected(isMobileNow() ? null : 0); setView("album"); resetSongState(); };
-  const openSong = (idx) => { setSelected(idx); resetSongState(); };
-  const openSongRef = (albumId, idx) => { setCurrentAlbumId(albumId); setView("album"); setQuery(""); setSearchFocused(false); setTimeout(() => setSelected(idx), 0); resetSongState(); };
+  // cifra aberta direto da Início/busca/mais tocadas: voltar leva para a Início (sem passar pela lista do álbum)
+  const directOpenRef = useRef(false);
+  const openAlbum = (id) => { directOpenRef.current = false; setCurrentAlbumId(id); setSelected(isMobileNow() ? null : 0); setView("album"); resetSongState(); };
+  const openSong = (idx) => { directOpenRef.current = false; setSelected(idx); resetSongState(); };
+  const openSongRef = (albumId, idx) => { directOpenRef.current = true; setCurrentAlbumId(albumId); setView("album"); setQuery(""); setSearchFocused(false); setTimeout(() => setSelected(idx), 0); resetSongState(); };
   const resetSongState = () => { setPlaying(false); accRef.current = 0; setPopovers([]); if (scrollRef.current) scrollRef.current.scrollTop = 0; };
+  const leaveSong = () => { if (directOpenRef.current) { directOpenRef.current = false; backToAlbums(); } else backToSongs(); };
   const backToSongs = () => { setPlaying(false); setSelected(null); setPopovers([]); };
   const backToAlbums = () => {
     setPlaying(false); setSelected(null); setPopovers([]);
@@ -597,7 +600,7 @@ export default function Palco() {
     else { setCurrentAlbumId(null); setView("albums"); }
   };
   const openSetlistSong = (slId, sid) => {
-    setCurrentAlbumId("set:" + slId); setView("album"); setQuery(""); resetSongState();
+    directOpenRef.current = false; setCurrentAlbumId("set:" + slId); setView("album"); setQuery(""); resetSongState();
     const sl = (library.setlists || []).find((s) => s.id === slId);
     let pos = 0, k = 0;
     if (sl) for (const part of [(sl.parts && sl.parts[0]) || [], (sl.parts && sl.parts[1]) || []]) for (const r of part) {
@@ -673,7 +676,7 @@ export default function Palco() {
     if (st.tunerOpen) { setTunerOpen(false); return; }
     if (st.rename) { setRename(null); return; }
     if (st.coverFor) { setCoverFor(null); return; }
-    if (st.view === "album") { if (st.selected != null) backToSongs(); else backToAlbums(); return; }
+    if (st.view === "album") { if (st.selected != null) leaveSong(); else backToAlbums(); return; }
     if (st.view === "setlist") { setOpenSetId(null); setView("albums"); return; }
     if (st.view === "setlist-edit") { setEditSet(null); setView(st.openSetId ? "setlist" : "albums"); return; }
     if (st.view === "sessions" || st.view === "import") { setView("albums"); return; }
@@ -1943,7 +1946,7 @@ export default function Palco() {
             ) : (
               <>
                 <header style={S.viewerHead}>
-                  <button className="palco-btn palco-icon" style={S.backBtn} onClick={isMobile ? backToSongs : resetScroll} title={isMobile ? "Voltar à lista" : "Voltar ao topo"}><ArrowLeft size={18} strokeWidth={2.2} /><span style={{ marginLeft: 7 }}>{isMobile ? "Lista" : "Topo"}</span></button>
+                  <button className="palco-btn palco-icon" style={S.backBtn} onClick={isMobile ? leaveSong : resetScroll} title={isMobile ? "Voltar à lista" : "Voltar ao topo"}><ArrowLeft size={18} strokeWidth={2.2} /><span style={{ marginLeft: 7 }}>{isMobile ? "Lista" : "Topo"}</span></button>
                   <h1 style={S.viewerTitle}>{selectedSong.title}</h1>
                   <button className="palco-btn palco-icon" style={S.headStar} onClick={() => setRename({ kind: "song", albumId: selectedSong.albumId, idx: selectedSong.idx, value: selectedSong.title })} title="Renomear música"><Pencil size={16} strokeWidth={2.1} /></button>
                   <button className="palco-btn palco-star" style={{ ...S.headStar, color: isFav ? C.amber : C.textDim }} onClick={() => toggleFav(selectedSong.albumId, selectedSong.idx)} title={isFav ? "Remover dos favoritos" : "Favoritar"}><Star size={18} fill={isFav ? C.amber : "none"} strokeWidth={2} /></button>
