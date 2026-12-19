@@ -56,9 +56,26 @@ export function Tuner({ onClose, inline }) {
   };
   const stopListening = () => { stop(); rafRef.current = null; streamRef.current = null; ctxRef.current = null; setNote(null); setState("idle"); };
   useEffect(() => () => stop(), []);
+  // já autorizado neste aparelho? abre ouvindo direto, sem a tela "Permitir microfone"
+  useEffect(() => {
+    let alive = true;
+    const go = () => { if (alive) start(); };
+    try {
+      if (navigator.permissions && navigator.permissions.query) {
+        navigator.permissions.query({ name: "microphone" }).then((p) => {
+          if (p.state === "granted") go();
+          else if (p.state === "prompt" && localStorage.getItem("mystage_mic_ok") === "1") go();
+        }).catch(() => { if (localStorage.getItem("mystage_mic_ok") === "1") go(); });
+      } else if (localStorage.getItem("mystage_mic_ok") === "1") go();
+    } catch (e) {}
+    return () => { alive = false; };
+  }, []);
 
+  const startingRef = useRef(false);
   const start = async () => {
+    if (streamRef.current || startingRef.current) return; // já ouvindo
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { setState("unsupported"); return; }
+    startingRef.current = true;
     try {
       const stream = await acquireMic();
       try { localStorage.setItem("mystage_mic_ok", "1"); } catch (e) {} // lembra que já autorizou
@@ -92,7 +109,8 @@ export function Tuner({ onClose, inline }) {
         }
       };
       rafRef.current = requestAnimationFrame(loop);
-    } catch (e) { setState("denied"); }
+    } catch (e) { try { localStorage.removeItem("mystage_mic_ok"); } catch (er) {} setState("denied"); }
+    finally { startingRef.current = false; }
   };
 
   const cents = note ? note.cents : 0;
