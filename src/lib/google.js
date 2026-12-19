@@ -10,7 +10,7 @@
 export const GOOGLE = {
   clientId: "",   // ID do cliente OAuth (…apps.googleusercontent.com)
   apiKey: "",     // chave de API restrita à Google Picker API
-  appId: "",      // número do projeto
+  appId: "505329034622",      // número do projeto
 };
 
 export const googleConfigured = () => !!(GOOGLE.clientId && GOOGLE.apiKey && GOOGLE.appId);
