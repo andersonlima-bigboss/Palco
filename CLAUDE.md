@@ -6,7 +6,12 @@ App de cifras offline para performance ao vivo. React em arquivo único, build c
 Visualizador de cifras para tocar ao vivo: biblioteca de álbuns/favoritos/busca, transpor (tom) e capotraste, rolagem automática, diagramas de acorde (pestana em barra + número dos dedos, setas para alternar posições), modo Karaokê (letra sincronizada), afinador (agulha longa + afinações alternativas), metrônomo, biblioteca de acordes, setlists (2 partes + tempo), apresentação ao vivo (cronômetro + ranking), gravação de áudio/vídeo com biblioteca de mídias (IndexedDB), importar (colar UG/CifraClub, PDF do CifraClub, link .txt público), backup/restaurar. PWA, 100% offline.
 
 ## Estrutura
-- `src/Palco.jsx` — o app inteiro (um componente grande `Palco()` + estilos inline no objeto `S` + componentes auxiliares como `Tuner`, `Metronome`, `ChordDiagram`). É aqui que quase toda edição acontece.
+- `src/Palco.jsx` — componente principal `Palco()` (telas, estado, navegação). Ainda é grande; é onde a maior parte da UI vive.
+- `src/lib/` — lógica sem interface: `theme.js` (cores `C`, fontes, CSS e estilos `S`), `library.js` (formato dos dados e migração), `storage.js` (localStorage/IndexedDB), `parser.js` (importação UG/CifraClub/PDF e classificação de linhas), `music.js` (transpor, diagramas, modo jogo), `pitch.js` (afinador), `format.js`, `config.js`, `sample.js`.
+- `src/components/` — `Tuner`, `Metronome`, `ChordDiagram`/`ChordPopover`, `Wordmark`, `render.jsx` (render de linhas de cifra/karaokê).
+- `tests/` — testes com `node:test` (importador e migração). Exemplos inventados, nunca cifras reais.
+- **Dados (v2):** cada música tem `id` próprio. Favoritos, ajustes (`settings[id]`), setlists (`{ s: id }`) e sessões (`sid`) apontam para o id, não para a posição. Dados v1 (`"albumId:posição"`) migram sozinhos na abertura; a cópia antiga fica em `palco:library:v1-backup`.
+- Plano de profissionalização (etapas, decisões): doc "MyStage — briefing de profissionalização" nos artefatos do usuário.
 - `build.mjs` — empacota `src/main.jsx` num único HTML. Gera `index.html` (raiz, é o que o GitHub Pages publica) e `dist/index.html`. Injeta `__BUILD__` com a data/hora **local** (carimbo de versão mostrado no rodapé da home).
 - `.gitignore` — protege cifras com direitos autorais: `tools/*.txt`, `tools/*.json` nunca vão pro repo.
 - `tools/` — scripts auxiliares (ex.: `align_lyrics.py`); dados de teste (.txt/.json) ficam gitignored.
@@ -14,6 +19,7 @@ Visualizador de cifras para tocar ao vivo: biblioteca de álbuns/favoritos/busca
 ## Comandos
 - `npm run dev` — build + servidor local em http://localhost:8000 (observa `src/`). localhost permite microfone/câmera.
 - `npm run build` — gera os HTML de produção.
+- `npm test` — roda os testes (`tests/*.test.js`). Rodar antes de cada commit.
 - Dados do usuário (álbuns, setlists, sessões, mídias) ficam no **localStorage/IndexedDB do aparelho**, não no repo. Trocar de aparelho = Backup/Restaurar.
 
 ## Publicar (GitHub Pages)

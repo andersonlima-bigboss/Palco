@@ -10,6 +10,7 @@ import { fmtBytes, fmtDateBR, fmtDur, fmtMMSS, loadYTApi, songDurSec, ytId } fro
 import { SHARP, chordDiagram, chordVariations, normalizeTimes, stripTimes } from "./lib/music.js";
 import { classifyLine, cleanCifraClub, cleanCifraClubText, cleanUGSong, extractPdfText, filterPerformance, isCifraClub, isTabOrStrum, parseSimple, parseSongs, ugTitle } from "./lib/parser.js";
 import { SAMPLE } from "./lib/sample.js";
+import { emptyLibrary, migrateLibrary, ensureSongIds, buildSongIndex, dropSongRefs, newSongId } from "./lib/library.js";
 import { STORAGE_KEY, idbAllRecs, idbDeleteRec, idbSaveRec, storageGet, storageSet, storageWorks } from "./lib/storage.js";
 import { C, CSS, FONT_MONO, FONT_UI, S } from "./lib/theme.js";
 
@@ -20,7 +21,7 @@ import { C, CSS, FONT_MONO, FONT_UI, S } from "./lib/theme.js";
 
 /* ============================== APP =============================== */
 export default function Palco() {
-  const [library, setLibrary] = useState({ albums: [], favorites: [], settings: {}, sessions: [], setlists: [] });
+  const [library, setLibrary] = useState(emptyLibrary);
   const [ready, setReady] = useState(false);
   const [storageOK, setStorageOK] = useState(true);
 
@@ -66,7 +67,7 @@ export default function Palco() {
   const [rename, setRename] = useState(null);                      // { kind:"song"|"album", albumId, idx?, value } | null
   const [clockRun, setClockRun] = useState(false);                 // cronômetro de palco (global)
   const [clockSec, setClockSec] = useState(0);
-  const [pendingSongDel, setPendingSongDel] = useState(null);      // "albumId:idx" aguardando confirmação
+  const [pendingSongDel, setPendingSongDel] = useState(null);      // id da música aguardando confirmação
   const [session, setSession] = useState(null);                    // { name, startMs } | null (apresentação em curso)
   const [sessionName, setSessionName] = useState("");              // nome digitado antes de iniciar
   const sessionRef = useRef({ songStart: 0, curKey: null, curMeta: null, songs: {} }); // acumula tempo por música
@@ -162,12 +163,24 @@ export default function Palco() {
     (async () => {
       const v = await storageGet(STORAGE_KEY);
       let loaded = false;
-      if (v) { try { const lib = JSON.parse(v); setLibrary({ albums: lib.albums || [], favorites: lib.favorites || [], settings: lib.settings || {}, sessions: lib.sessions || [], setlists: lib.setlists || [] }); loaded = true; } catch (e) {} }
+      if (v) {
+        try {
+          const raw = JSON.parse(v);
+          const lib = migrateLibrary(raw);
+          if ((raw.v || 1) < 2) {
+            // 1ª abertura após a atualização: guarda uma cópia intacta dos dados antigos
+            // e grava a versão migrada (músicas com id próprio).
+            storageSet(STORAGE_KEY + ":v1-backup", v);
+            storageSet(STORAGE_KEY, JSON.stringify(lib));
+          }
+          setLibrary(lib); loaded = true;
+        } catch (e) {}
+      }
       if (!loaded) {
         // Primeiro acesso neste aparelho (sem dados salvos): o app abre vazio.
         // Nenhuma cifra vem embutida no pacote (direitos autorais); o repertório
         // entra por Importar ou Restaurar backup.
-        const seed = { albums: [], favorites: [], settings: {}, sessions: [], setlists: [] };
+        const seed = emptyLibrary();
         setLibrary(seed);
         storageSet(STORAGE_KEY, JSON.stringify(seed));
       }
@@ -176,11 +189,14 @@ export default function Palco() {
     })();
   }, []);
 
-  const commit = useCallback((next) => { setLibrary(next); storageSet(STORAGE_KEY, JSON.stringify(next)); }, []);
+  const commit = useCallback((next) => { const lib = ensureSongIds(next); setLibrary(lib); storageSet(STORAGE_KEY, JSON.stringify(lib)); }, []);
   const isMobileNow = () => window.innerWidth < 760;
 
   const favSet = useMemo(() => new Set(library.favorites || []), [library]);
-  const favKey = (albumId, idx) => `${albumId}:${idx}`;
+  const songIndex = useMemo(() => buildSongIndex(library), [library]);
+  // chave persistente de uma música = seu id (favoritos, ajustes, setlists, sessões)
+  const favKey = (albumId, idx) => { const al = library.albums.find((a) => a.id === albumId); const s = al && al.songs[idx]; return s ? s.id : null; };
+  const toActive = (e) => ({ albumId: e.albumId, idx: e.idx, sid: e.song.id, title: e.song.title, body: e.song.body, sync: e.song.sync || null, link: e.song.link || "" });
 
   // músicas ativas (álbum normal, favoritos ou setlist)
   const activeSongs = useMemo(() => {
@@ -188,30 +204,26 @@ export default function Palco() {
       const sl = (library.setlists || []).find((s) => s.id === currentAlbumId.slice(4));
       const out = [];
       if (sl) for (const part of [(sl.parts && sl.parts[0]) || [], (sl.parts && sl.parts[1]) || []]) for (const r of part) {
-        const al = library.albums.find((a) => a.id === r.a); const s = al && al.songs[r.i];
-        if (s) out.push({ albumId: r.a, idx: r.i, title: s.title, body: s.body, sync: s.sync || null, link: s.link || "" });
+        const e = songIndex.get(r.s); if (e) out.push(toActive(e));
       }
       return out;
     }
     if (currentAlbumId === "__fav__") {
       const out = [];
-      for (const key of library.favorites || []) {
-        const [aid, i] = [key.slice(0, key.lastIndexOf(":")), Number(key.slice(key.lastIndexOf(":") + 1))];
-        const al = library.albums.find((a) => a.id === aid);
-        if (al && al.songs[i]) out.push({ albumId: aid, idx: i, title: al.songs[i].title, body: al.songs[i].body, sync: al.songs[i].sync || null, link: al.songs[i].link || "" });
-      }
+      for (const key of library.favorites || []) { const e = songIndex.get(key); if (e) out.push(toActive(e)); }
       return out;
     }
     const al = library.albums.find((a) => a.id === currentAlbumId);
-    return al ? al.songs.map((s, i) => ({ albumId: al.id, idx: i, title: s.title, body: s.body, sync: s.sync || null, link: s.link || "" })) : [];
-  }, [library, currentAlbumId]);
+    return al ? al.songs.map((s, i) => toActive({ albumId: al.id, idx: i, song: s })) : [];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [library, songIndex, currentAlbumId]);
 
   // lista exibida na barra lateral: favoritas primeiro (preservando a ordem do álbum em cada grupo)
   const isFavView = currentAlbumId === "__fav__";
   const isSetlistCtx = typeof currentAlbumId === "string" && currentAlbumId.startsWith("set:");
   const listEditable = !isFavView && !isSetlistCtx;       // reordenar/apagar só em álbuns reais
   const displaySongs = useMemo(() => {
-    const list = activeSongs.map((s, ai) => ({ ...s, ai, fav: favSet.has(`${s.albumId}:${s.idx}`) }));
+    const list = activeSongs.map((s, ai) => ({ ...s, ai, fav: favSet.has(s.sid) }));
     if (isFavView || isSetlistCtx) return list;            // favoritos e setlist mantêm a própria ordem
     return [...list.filter((s) => s.fav), ...list.filter((s) => !s.fav)];
   }, [activeSongs, favSet, isFavView, isSetlistCtx]);
@@ -220,7 +232,7 @@ export default function Palco() {
   const ranking = useMemo(() => {
     const agg = {};
     for (const ses of library.sessions || []) for (const s of ses.songs || []) {
-      const k = `${s.albumId}:${s.idx}`;
+      const k = s.sid || s.title;
       const e = agg[k] || (agg[k] = { title: s.title, secs: 0, plays: 0 });
       e.secs += s.secs || 0; e.plays += 1;
     }
@@ -230,7 +242,7 @@ export default function Palco() {
   // todas as músicas carregadas, em ordem alfabética (para montar setlists)
   const allSongsList = useMemo(() => {
     const out = [];
-    for (const al of library.albums) (al.songs || []).forEach((s, i) => out.push({ albumId: al.id, idx: i, title: s.title, album: al.name, dur: songDurSec(s) }));
+    for (const al of library.albums) (al.songs || []).forEach((s, i) => out.push({ albumId: al.id, idx: i, sid: s.id, title: s.title, album: al.name, dur: songDurSec(s) }));
     out.sort((a, b) => (a.title || "").localeCompare(b.title || "", "pt", { sensitivity: "base" }));
     return out;
   }, [library.albums]);
@@ -238,7 +250,7 @@ export default function Palco() {
   const currentAlbumName = currentAlbumId === "__fav__" ? "Favoritos" : isSetlistCtx ? (((library.setlists || []).find((s) => s.id === currentAlbumId.slice(4)) || {}).name || "Setlist") : (library.albums.find((a) => a.id === currentAlbumId) || {}).name || "";
   const selectedSong = selected != null && activeSongs[selected] ? activeSongs[selected] : null;
 
-  const selKey = selectedSong ? favKey(selectedSong.albumId, selectedSong.idx) : null;
+  const selKey = selectedSong ? selectedSong.sid : null;
 
   // carrega tom/capo/velocidade salvos ao abrir uma música
   useEffect(() => {
@@ -349,13 +361,12 @@ export default function Palco() {
     if (isSetlistCtx) { setOpenSetId(currentAlbumId.slice(4)); setCurrentAlbumId(null); setView("setlist"); }
     else { setCurrentAlbumId(null); setView("albums"); }
   };
-  const openSetlistSong = (slId, albumId, idx) => {
+  const openSetlistSong = (slId, sid) => {
     setCurrentAlbumId("set:" + slId); setView("album"); setQuery(""); resetSongState();
     const sl = (library.setlists || []).find((s) => s.id === slId);
     let pos = 0, k = 0;
     if (sl) for (const part of [(sl.parts && sl.parts[0]) || [], (sl.parts && sl.parts[1]) || []]) for (const r of part) {
-      const al = library.albums.find((a) => a.id === r.a); const s = al && al.songs[r.i];
-      if (s) { if (r.a === albumId && r.i === idx) pos = k; k++; }
+      if (songIndex.has(r.s)) { if (r.s === sid) pos = k; k++; }
     }
     setTimeout(() => setSelected(pos), 0);
   };
@@ -486,20 +497,19 @@ export default function Palco() {
   };
   const saveNewAlbum = () => {
     if (!preview) return;
-    const album = { id: `al_${Date.now()}`, name: albumName.trim() || `Álbum ${library.albums.length + 1}`, createdAt: Date.now(), songs: preview.map((s) => ({ title: s.title, body: s.body })) };
+    const album = { id: `al_${Date.now()}`, name: albumName.trim() || `Álbum ${library.albums.length + 1}`, createdAt: Date.now(), songs: preview.map((s) => ({ id: newSongId(), title: s.title, body: s.body })) };
     commit({ ...library, albums: [...library.albums, album] });
     setRaw(""); setPreview(null); setAlbumName(""); setCurrentAlbumId(album.id); setSelected(isMobileNow() ? null : 0); setView("album"); resetSongState();
   };
   const appendToAlbum = (id) => {
     if (!preview) return;
-    const next = { ...library, albums: library.albums.map((a) => a.id === id ? { ...a, songs: [...a.songs, ...preview.map((s) => ({ title: s.title, body: s.body }))] } : a) };
+    const next = { ...library, albums: library.albums.map((a) => a.id === id ? { ...a, songs: [...a.songs, ...preview.map((s) => ({ id: newSongId(), title: s.title, body: s.body }))] } : a) };
     commit(next); setRaw(""); setPreview(null); setAlbumName(""); setCurrentAlbumId(id); setSelected(isMobileNow() ? null : 0); setView("album"); resetSongState();
   };
   const deleteAlbum = (id) => {
-    const favs = (library.favorites || []).filter((k) => !k.startsWith(id + ":"));
-    const settings = { ...(library.settings || {}) };
-    Object.keys(settings).forEach((k) => { if (k.startsWith(id + ":")) delete settings[k]; });
-    commit({ ...library, albums: library.albums.filter((a) => a.id !== id), favorites: favs, settings });
+    const al = library.albums.find((a) => a.id === id);
+    const ids = al ? (al.songs || []).map((s) => s.id).filter(Boolean) : [];
+    commit(dropSongRefs({ ...library, albums: library.albums.filter((a) => a.id !== id) }, ids));
     setPendingDelete(null); if (currentAlbumId === id) backToAlbums();
   };
 
@@ -527,8 +537,9 @@ export default function Palco() {
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const parsed = JSON.parse(reader.result);
-        if (!parsed || !Array.isArray(parsed.albums)) throw new Error();
+        const rawParsed = JSON.parse(reader.result);
+        if (!rawParsed || !Array.isArray(rawParsed.albums)) throw new Error();
+        const parsed = migrateLibrary(rawParsed);
         const byId = new Map(library.albums.map((a) => [a.id, a]));
         for (const a of parsed.albums) if (a && a.id && Array.isArray(a.songs)) byId.set(a.id, a);
         const favs = Array.from(new Set([...(library.favorites || []), ...((parsed.favorites) || [])]));
@@ -539,7 +550,7 @@ export default function Palco() {
         const slById = new Map((library.setlists || []).map((s) => [s.id, s]));
         for (const s of parsed.setlists || []) if (s && s.id) slById.set(s.id, s);
         const setlists = [...slById.values()];
-        commit({ albums: [...byId.values()], favorites: favs, settings, sessions, setlists });
+        commit({ ...emptyLibrary(), albums: [...byId.values()], favorites: favs, settings, sessions, setlists });
         setLibMsg(`Biblioteca restaurada — ${parsed.albums.length} ${parsed.albums.length === 1 ? "álbum" : "álbuns"}.`);
       } catch (err) { setLibMsg("Arquivo inválido. Use um backup .json do Palco."); }
       if (fileInputRef.current) fileInputRef.current.value = "";
@@ -728,21 +739,13 @@ export default function Palco() {
     else patchSong(rename.albumId, rename.idx, { title: name });
     setRename(null);
   };
-  // troca duas músicas de posição (favorito + ajustes seguem a música)
+  // troca duas músicas de posição (favorito, ajustes e setlists seguem a música pelo id)
   const swapSongs = (albumId, i, j) => {
     const al = library.albums.find((a) => a.id === albumId); if (!al) return;
     if (i < 0 || j < 0 || i >= al.songs.length || j >= al.songs.length || i === j) return;
     const songs = al.songs.slice(); const tmp = songs[i]; songs[i] = songs[j]; songs[j] = tmp;
     const albums = library.albums.map((a) => a.id === albumId ? { ...a, songs } : a);
-    const fk = (k) => `${albumId}:${k}`;
-    const favs = new Set(library.favorites || []);
-    const hi = favs.has(fk(i)), hj = favs.has(fk(j));
-    favs.delete(fk(i)); favs.delete(fk(j)); if (hj) favs.add(fk(i)); if (hi) favs.add(fk(j));
-    const settings = { ...(library.settings || {}) };
-    const si = settings[fk(i)], sj = settings[fk(j)];
-    delete settings[fk(i)]; delete settings[fk(j)];
-    if (sj !== undefined) settings[fk(i)] = sj; if (si !== undefined) settings[fk(j)] = si;
-    commit({ ...library, albums, favorites: [...favs], settings });
+    commit({ ...library, albums });
     setSelected((sel) => (sel === i ? j : sel === j ? i : sel));
   };
   const moveSong = (di, dir) => {
@@ -753,20 +756,9 @@ export default function Palco() {
   const deleteSong = (albumId, idx) => {
     const al = library.albums.find((x) => x.id === albumId); if (!al) return;
     const albums = library.albums.map((x) => x.id === albumId ? { ...x, songs: x.songs.filter((_, i) => i !== idx) } : x);
-    const pref = albumId + ":";
-    const favs = (library.favorites || []).map((k) => {
-      if (!k.startsWith(pref)) return k;
-      const ki = Number(k.slice(pref.length));
-      return ki === idx ? null : (ki > idx ? pref + (ki - 1) : k);
-    }).filter(Boolean);
-    const settings = {};
-    for (const [k, v] of Object.entries(library.settings || {})) {
-      if (!k.startsWith(pref)) { settings[k] = v; continue; }
-      const ki = Number(k.slice(pref.length));
-      if (ki === idx) continue;
-      settings[ki > idx ? pref + (ki - 1) : k] = v;
-    }
-    commit({ albums, favorites: favs, settings });
+    // mantém setlists e sessões (antes eram descartados ao apagar uma música)
+    const gone = al.songs[idx] && al.songs[idx].id;
+    commit(dropSongRefs({ ...library, albums }, gone ? [gone] : []));
     setPendingSongDel(null);
     setSelected((sel) => (sel == null ? sel : sel === idx ? null : sel > idx ? sel - 1 : sel));
   };
@@ -843,7 +835,7 @@ export default function Palco() {
 
   const startSession = () => {
     const name = (sessionName || "").trim() || "Apresentação";
-    sessionRef.current = { songStart: Date.now(), curKey: selKey, curMeta: selectedSong ? { albumId: selectedSong.albumId, idx: selectedSong.idx, title: selectedSong.title } : null, songs: {} };
+    sessionRef.current = { songStart: Date.now(), curKey: selKey, curMeta: selectedSong ? { albumId: selectedSong.albumId, idx: selectedSong.idx, sid: selectedSong.sid, title: selectedSong.title } : null, songs: {} };
     setSession({ name, startMs: Date.now() });
     setClockRun(true); setClockSec(0);
     startRecording();
@@ -855,7 +847,7 @@ export default function Palco() {
       const e = r.songs[r.curKey] || (r.songs[r.curKey] = { ...r.curMeta, secs: 0 });
       e.secs += (now - r.songStart) / 1000;
     }
-    const songs = Object.values(r.songs).map((s) => ({ albumId: s.albumId, idx: s.idx, title: s.title, secs: Math.round(s.secs) })).filter((s) => s.secs > 0).sort((a, b) => b.secs - a.secs);
+    const songs = Object.values(r.songs).map((s) => ({ albumId: s.albumId, idx: s.idx, sid: s.sid, title: s.title, secs: Math.round(s.secs) })).filter((s) => s.secs > 0).sort((a, b) => b.secs - a.secs);
     const rec = { id: "ses_" + now, name: session.name, start: session.startMs, end: now, durSec: Math.round((now - session.startMs) / 1000), songs };
     commit({ ...library, sessions: [rec, ...(library.sessions || [])] });
     sessionRef.current = { songStart: 0, curKey: null, curMeta: null, songs: {} };
@@ -866,8 +858,8 @@ export default function Palco() {
 
   // ---- setlists (organização da apresentação em 2 partes) ----
   const setlists = library.setlists || [];
-  const resolveRef = (a, i) => { const al = library.albums.find((x) => x.id === a); const s = al && al.songs[i]; return s ? { albumId: a, idx: i, title: s.title, album: al.name, dur: songDurSec(s) } : null; };
-  const partDur = (refs) => (refs || []).reduce((sum, r) => { const x = resolveRef(r.a, r.i); return sum + (x ? x.dur : 0); }, 0);
+  const resolveRef = (r) => { const e = r && songIndex.get(r.s); return e ? { albumId: e.albumId, idx: e.idx, sid: e.song.id, title: e.song.title, album: e.album.name, dur: songDurSec(e.song) } : null; };
+  const partDur = (refs) => (refs || []).reduce((sum, r) => { const x = resolveRef(r); return sum + (x ? x.dur : 0); }, 0);
   const setlistDur = (sl) => partDur(sl.parts && sl.parts[0]) + partDur(sl.parts && sl.parts[1]);
   const setlistCount = (sl) => ((sl.parts && sl.parts[0]) ? sl.parts[0].length : 0) + ((sl.parts && sl.parts[1]) ? sl.parts[1].length : 0);
   const resetHist = () => { editHist.current = { past: [], future: [] }; setHistVer(0); };
@@ -886,7 +878,7 @@ export default function Palco() {
   const mutateEdit = (producer) => setEditSet((e) => { if (!e) return e; snapEdit(e); return producer(e); });
   const undoEdit = () => setEditSet((e) => { const h = editHist.current; if (!h.past.length) return e; h.future.push(e); setHistVer((v) => v + 1); return h.past.pop(); });
   const redoEdit = () => setEditSet((e) => { const h = editHist.current; if (!h.future.length) return e; h.past.push(e); setHistVer((v) => v + 1); return h.future.pop(); });
-  const addToPart = (ref) => mutateEdit((e) => { const parts = e.parts.map((p) => [...p]); parts[editPart] = [...parts[editPart], { a: ref.albumId, i: ref.idx }]; return { ...e, parts }; });
+  const addToPart = (ref) => mutateEdit((e) => { const parts = e.parts.map((p) => [...p]); parts[editPart] = [...parts[editPart], { s: ref.sid }]; return { ...e, parts }; });
   const removeFromPart = (pi, i) => mutateEdit((e) => { const parts = e.parts.map((p) => [...p]); parts[pi].splice(i, 1); return { ...e, parts }; });
   const moveInPart = (pi, i, dir) => mutateEdit((e) => { const parts = e.parts.map((p) => [...p]); const j = i + dir; if (j < 0 || j >= parts[pi].length) return e; const t = parts[pi][i]; parts[pi][i] = parts[pi][j]; parts[pi][j] = t; return { ...e, parts }; });
   const togglePlayed = (key) => setPlayed((p) => { const n = new Set(p); n.has(key) ? n.delete(key) : n.add(key); return n; });
@@ -940,7 +932,7 @@ export default function Palco() {
       e.secs += (now - r.songStart) / 1000;
     }
     r.curKey = selKey;
-    r.curMeta = selectedSong ? { albumId: selectedSong.albumId, idx: selectedSong.idx, title: selectedSong.title } : null;
+    r.curMeta = selectedSong ? { albumId: selectedSong.albumId, idx: selectedSong.idx, sid: selectedSong.sid, title: selectedSong.title } : null;
     r.songStart = now;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selKey]);
@@ -1119,8 +1111,8 @@ export default function Palco() {
     const renderPart = (pi, label, base) => (
       <div>
         <div style={S.setlistPartHead}>{label} · {(sl.parts[pi] || []).length} {(sl.parts[pi] || []).length === 1 ? "música" : "músicas"} · ~{fmtDur(partDur(sl.parts[pi]))}</div>
-        {(sl.parts[pi] || []).map((r, i) => { const x = resolveRef(r.a, r.i); if (!x) return null; const key = x.albumId + ":" + x.idx; const done = played.has(key); return (
-          <div key={i} className="palco-song palco-btn" style={{ ...S.setlistSong, opacity: done ? 0.5 : 1 }} onClick={() => openSetlistSong(sl.id, x.albumId, x.idx)} role="button" tabIndex={0}>
+        {(sl.parts[pi] || []).map((r, i) => { const x = resolveRef(r); if (!x) return null; const key = x.sid; const done = played.has(key); return (
+          <div key={i} className="palco-song palco-btn" style={{ ...S.setlistSong, opacity: done ? 0.5 : 1 }} onClick={() => openSetlistSong(sl.id, x.sid)} role="button" tabIndex={0}>
             <button className="palco-btn" style={done ? S.checkOn : S.checkOff} onClick={(e) => { e.stopPropagation(); togglePlayed(key); }} title={done ? "Desmarcar" : "Marcar como tocada"}>{done && <Check size={12} strokeWidth={3} color="#1a140a" />}</button>
             <span style={S.songMeta}><span style={{ ...S.songTitle, color: C.text, textDecoration: done ? "line-through" : "none" }}>{x.title}</span><span style={S.songSub}>{x.album}</span></span>
             <span style={S.setlistSongDur}>~{fmtDur(x.dur)}</span>
@@ -1157,7 +1149,7 @@ export default function Palco() {
   /* --------------------------- SETLIST (editar) -------------------- */
   if (view === "setlist-edit" && editSet) {
     const refs = editSet.parts[editPart] || [];
-    const inSet = new Set([...(editSet.parts[0] || []), ...(editSet.parts[1] || [])].map((r) => r.a + ":" + r.i));
+    const inSet = new Set([...(editSet.parts[0] || []), ...(editSet.parts[1] || [])].map((r) => r.s));
     const canUndo = editHist.current.past.length > 0;
     const canRedo = editHist.current.future.length > 0;
     return (
@@ -1182,7 +1174,7 @@ export default function Palco() {
           </div>
           <div style={{ marginTop: 12 }}>
             {refs.length === 0 && <p style={S.emptySub}>Nenhuma música nesta parte. Use "Adicionar músicas".</p>}
-            {refs.map((r, i) => { const x = resolveRef(r.a, r.i); return (
+            {refs.map((r, i) => { const x = resolveRef(r); return (
               <div key={i} ref={(el) => { editRowEls.current[i] = el; }} style={{ ...S.setlistEditSong, opacity: dragIdx === i ? 0.5 : 1, borderColor: dragIdx === i ? C.amber : C.borderSoft }}>
                 <button className="palco-btn" style={S.dragHandle} onPointerDown={(e) => startDrag(e, i)} title="Arraste para reordenar"><GripVertical size={16} strokeWidth={2} /></button>
                 <span style={S.setlistSongNum}>{i + 1}</span>
@@ -1206,8 +1198,8 @@ export default function Palco() {
               <div style={{ ...S.searchWrap, margin: "10px 0" }}><Search size={16} color={C.textFaint} strokeWidth={2} /><input className="palco-input" style={S.searchInput} value={pickerQuery} onChange={(e) => setPickerQuery(e.target.value)} placeholder="Buscar música ou artista…" /></div>
               <div className="palco-scroll" style={S.pickerList}>
                 {allSongsList.length === 0 && <p style={S.emptySub}>Nenhuma música carregada. Importe álbuns primeiro.</p>}
-                {allSongsList.filter((s) => !pickerQuery.trim() || (s.title + " " + s.album).toLowerCase().includes(pickerQuery.trim().toLowerCase())).map((s) => { const added = inSet.has(s.albumId + ":" + s.idx); return (
-                  <button key={s.albumId + ":" + s.idx} className="palco-btn palco-song" style={{ ...S.pickerRow, opacity: added ? 0.45 : 1, cursor: added ? "default" : "pointer" }} disabled={added} onClick={() => { if (!added) addToPart(s); }}>
+                {allSongsList.filter((s) => !pickerQuery.trim() || (s.title + " " + s.album).toLowerCase().includes(pickerQuery.trim().toLowerCase())).map((s) => { const added = inSet.has(s.sid); return (
+                  <button key={s.sid} className="palco-btn palco-song" style={{ ...S.pickerRow, opacity: added ? 0.45 : 1, cursor: added ? "default" : "pointer" }} disabled={added} onClick={() => { if (!added) addToPart(s); }}>
                     <span style={S.songMeta}><span style={{ ...S.songTitle, color: C.text, textDecoration: added ? "line-through" : "none" }}>{s.title}</span><span style={S.songSub}>{s.album} · ~{fmtDur(s.dur)}{added ? " · já no setlist" : ""}</span></span>
                     {added ? <Check size={16} color={C.teal} strokeWidth={2.4} /> : <Plus size={16} color={C.amber} strokeWidth={2.4} />}
                   </button>
@@ -1223,7 +1215,7 @@ export default function Palco() {
 
   /* ----------------------------- ALBUMS ---------------------------- */
   if (view === "albums") {
-    const favCount = (library.favorites || []).filter((k) => { const aid = k.slice(0, k.lastIndexOf(":")); const i = Number(k.slice(k.lastIndexOf(":") + 1)); const al = library.albums.find((a) => a.id === aid); return al && al.songs[i]; }).length;
+    const favCount = (library.favorites || []).filter((k) => songIndex.has(k)).length;
     return (
       <div className="palco-root" style={S.page}>
         <style>{CSS}</style>
@@ -1489,7 +1481,7 @@ export default function Palco() {
               {activeSongs.length === 0 && <div style={{ padding: "20px 14px", color: C.textFaint, fontSize: 13.5 }}>{currentAlbumId === "__fav__" ? "Nenhum favorito ainda. Toque na estrela de uma música." : "Álbum vazio."}</div>}
               {displaySongs.map((s, di) => {
                 const active = s.ai === selected;
-                const key = `${s.albumId}:${s.idx}`;
+                const key = s.sid;
                 const confirming = pendingSongDel === key;
                 const canUp = listEditable && di > 0 && displaySongs[di - 1].fav === s.fav;
                 const canDown = listEditable && di < displaySongs.length - 1 && displaySongs[di + 1].fav === s.fav;
