@@ -140,7 +140,7 @@ export function classify(chroma, vocab) {
   if (best < 0) return { id: -1, exact: -1, score: 0, margin: 0 };
   const bf = vocab[best].fam != null ? vocab[best].fam : best;
   let second = 0; for (const [f, sc] of famBest) if (f !== bf && sc > second) second = sc;
-  return { id: bf, exact: best, score: bestS, margin: bestS - second };
+  return { id: bf, exact: best, score: bestS, margin: bestS - second, fam: famBest };
 }
 
 
@@ -149,6 +149,7 @@ export const TRACKER_DEFAULTS = {
   confirmFrames: 3,     // quadros seguidos com o mesmo acorde para valer
   minScore: 0.70,       // semelhança mínima com o acorde
   minMargin: 0.03,      // vantagem mínima sobre o 2º colocado
+  nextTie: 0.03,        // o próximo acorde esperado vence se ficar a até isso do 1º
   lookahead: 4,         // quantos acordes à frente aceita sem pensar
   startLookahead: 10,   // na largada, aceita começar até aqui
   wideLookahead: 24,    // para reencontrar o ponto depois de se perder
@@ -160,14 +161,27 @@ export class ChordTracker {
     this.seq = seqIds; this.o = { ...TRACKER_DEFAULTS, ...opts };
     this.reset(-1);
   }
-  reset(pos = -1) { this.pos = pos; this.cand = null; this.streak = 0; this.recent = []; this.lastConfirmed = null; }
+  reset(pos = -1) { this.pos = pos; this.cand = null; this.streak = 0; this.miss = 0; this.exCand = -1; this.exStreak = 0; this.recent = []; this.lastConfirmed = null; }
   jump(pos) { this.reset(Math.max(-1, Math.min(this.seq.length - 1, pos))); }
   // obs = { id, score, margin } | null (silêncio / sem certeza). Devolve { pos, moved, confirmed }
   feed(obs) {
     const o = this.o;
+    // empate com o PRÓXIMO acorde esperado (ruído, notas em comum): fica com o esperado
+    if (obs && obs.fam && this.pos >= 0 && obs.id !== this.seq[this.pos]) {
+      let nx = this.pos + 1; while (nx < this.seq.length && this.seq[nx] === this.seq[this.pos]) nx++;
+      const want = this.seq[nx], ws = want != null ? obs.fam.get(want) || 0 : 0;
+      if (want != null && want !== obs.id && ws >= o.minScore && ws >= obs.score - o.nextTie) obs = { ...obs, id: want, exact: -1, score: ws, margin: o.minMargin };
+    }
     const ok = obs && obs.id >= 0 && obs.score >= o.minScore && obs.margin >= o.minMargin;
-    if (!ok) { this.cand = null; this.streak = 0; return { pos: this.pos, moved: false, confirmed: null }; }
+    // quadro duvidoso (ruído, troca de acorde): tolera até 2 seguidos sem zerar a contagem
+    if (!ok) { if (++this.miss > 2) { this.cand = null; this.streak = 0; } return { pos: this.pos, moved: false, confirmed: null }; }
+    this.miss = 0;
     if (obs.id === this.cand) this.streak++; else { this.cand = obs.id; this.streak = 1; }
+    // dentro do grupo da mesma família (G#sus4 → G# → G#7): segue o molde EXATO mantido
+    if (obs.exact != null && obs.exact >= 0) { if (obs.exact === this.exCand) this.exStreak++; else { this.exCand = obs.exact; this.exStreak = 1; } }
+    if (this.pos >= 0 && this.seq[this.pos] === obs.id && this.exStreak === o.confirmFrames + 3 && this.streak > o.confirmFrames) {
+      if (this._advance(obs.id, false, this.exCand)) return { pos: this.pos, moved: true, confirmed: obs.id };
+    }
     let moved = false;
     if (this.streak === o.confirmFrames) { this.lastConfirmed = obs.id; moved = this._advance(obs.id, false, obs.exact); }
     else if (this.streak === o.confirmFrames + o.skipFrames) moved = this._advance(obs.id, true);

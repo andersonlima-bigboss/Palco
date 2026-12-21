@@ -175,3 +175,25 @@ test("um acorde rápido fora da ordem não faz pular; só se o som se mantiver",
   for (let i = 0; i < 4; i++) t.feed(obs(3));          // manteve: agora pula
   assert.equal(t.pos, 3);
 });
+
+test("um quadro com ruído no meio não zera a contagem", () => {
+  const tr = new ChordTracker([0, 1, 2]);
+  const ob = (id) => ({ id, exact: -1, score: 0.9, margin: 0.2 });
+  tr.feed(ob(0)); tr.feed(ob(0)); tr.feed(ob(0));
+  assert.equal(tr.pos, 0);
+  tr.feed(ob(1)); tr.feed(null); tr.feed(ob(1)); tr.feed(ob(1));   // ruído no meio do G
+  assert.equal(tr.pos, 1, "o G vale mesmo com um quadro ruim no meio");
+});
+
+test("quase empate: o próximo acorde esperado vence", () => {
+  const tr = new ChordTracker([0, 1, 2]);
+  tr.feed({ id: 0, exact: -1, score: 0.9, margin: 0.2 }); tr.feed({ id: 0, exact: -1, score: 0.9, margin: 0.2 }); tr.feed({ id: 0, exact: -1, score: 0.9, margin: 0.2 });
+  // ouve 3 por pouco, mas o G (o esperado) está colado
+  const tie = () => ({ id: 3, exact: -1, score: 0.80, margin: 0.01, fam: new Map([[3, 0.80], [1, 0.79], [0, 0.5]]) });
+  tr.feed(tie()); tr.feed(tie()); tr.feed(tie());
+  assert.equal(tr.pos, 1);
+  // mas um acorde longe do esperado não ganha empate
+  const far = () => ({ id: 3, exact: -1, score: 0.80, margin: 0.01, fam: new Map([[3, 0.80], [2, 0.70]]) });
+  tr.feed(far()); tr.feed(far()); tr.feed(far());
+  assert.equal(tr.pos, 1);
+});

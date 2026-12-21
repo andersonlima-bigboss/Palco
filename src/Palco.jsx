@@ -495,7 +495,7 @@ export default function Palco() {
       const el = scrollRef.current, t = smartTargetRef.current;
       if (el && t != null && performance.now() > smartHoldRef.current) {
         const cur = el.scrollTop, d = t - cur;
-        if (d > 1) el.scrollTop = cur + Math.max(1, d * 0.1);                    // só avança
+        if (d > 1) el.scrollTop = Math.ceil(cur + Math.max(1.5, d * 0.1));       // só avança (ceil: o celular arredonda para baixo)
         else if (d < -1 && smartBackRef.current) el.scrollTop = cur + Math.min(-1, d * 0.2);   // volta só após toque/reinício
         else if (Math.abs(d) <= 1) smartBackRef.current = false;
       }
@@ -535,14 +535,18 @@ export default function Palco() {
     // posição em ponto flutuante: a parte inteira vai no scrollTop e a fração num
     // translate da cifra (GPU) → movimento contínuo mesmo em velocidade baixa
     const inner = el.firstElementChild;
-    let last = performance.now(), pos = el.scrollTop, setTop = el.scrollTop;
+    // pos = posição desejada (fracionária); back = o scrollTop que o navegador aceitou
+    // (no celular ele arredonda para o pixel da tela, ex.: 4,95 em vez de 5 → nunca
+    // usar esse valor para recalcular pos, senão a rolagem trava)
+    let last = performance.now(), pos = el.scrollTop, back = el.scrollTop, want = -1;
     const step = (now) => {
       const dt = Math.min(100, now - last); last = now;
-      if (Math.abs(el.scrollTop - setTop) > 1.5) pos = el.scrollTop;          // a pessoa rolou com o dedo
+      if (Math.abs(el.scrollTop - back) > 2) { pos = el.scrollTop; want = -1; }   // a pessoa rolou com o dedo
+      back = el.scrollTop;
       pos += (speed * 28 * dt) / 1000;
       const ip = Math.floor(pos);
-      if (ip !== setTop) { el.scrollTop = ip; setTop = el.scrollTop; if (setTop < ip) pos = setTop; }
-      if (inner) inner.style.transform = `translate3d(0,${-(pos - setTop).toFixed(3)}px,0)`;
+      if (ip !== want) { want = ip; el.scrollTop = ip; back = el.scrollTop; }
+      if (inner) inner.style.transform = `translate3d(0,${-Math.max(-2, Math.min(3, pos - back)).toFixed(3)}px,0)`;
       if (el.scrollTop + el.clientHeight >= el.scrollHeight - 1) { setPlaying(false); return; }
       rafRef.current = requestAnimationFrame(step);
     };
